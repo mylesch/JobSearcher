@@ -150,7 +150,7 @@ def run_web_search_ingest(
     updated = 0
 
     for i, keyword in enumerate(keywords, start=1):
-        report(f"Searching web (keyword {i} of {total})...")
+        report(f"Searching web (search {i} of {total})...")
         candidates = []
         for result in _search_keyword(keyword):
             url = result.get("url")
@@ -160,11 +160,11 @@ def run_web_search_ingest(
             candidates.append(result)
 
         if candidates:
-            report(f"Keyword {i} of {total}: extracting details for {len(candidates)} result(s)...")
+            report(f"Search {i} of {total}: extracting details for {len(candidates)} result(s)...")
         hits = _extract_hits(candidates)
 
         if hits:
-            report(f"Keyword {i} of {total}: saving {len(hits)} job(s)...")
+            report(f"Search {i} of {total}: saving {len(hits)} job(s)...")
             with get_connection() as conn:
                 for hit in hits:
                     job_id, was_inserted = upsert_job(

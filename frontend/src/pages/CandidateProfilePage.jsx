@@ -302,13 +302,13 @@ export default function CandidateProfilePage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Search Keyword Recommendations</CardTitle>
+            <CardTitle>Suggested Searches</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {recommendation ? (
               <div className="space-y-3 text-sm">
                 <div>
-                  <p className="font-medium text-muted-foreground">Email search keywords</p>
+                  <p className="font-medium text-muted-foreground">Email searches</p>
                   {recommendation.keywords.email.length > 0 ? (
                     <ul className="list-inside list-disc">
                       {recommendation.keywords.email.map((kw, i) => (
@@ -320,7 +320,7 @@ export default function CandidateProfilePage() {
                   )}
                 </div>
                 <div>
-                  <p className="font-medium text-muted-foreground">Web search keywords</p>
+                  <p className="font-medium text-muted-foreground">Web searches</p>
                   {recommendation.keywords.web_search.length > 0 ? (
                     <ul className="list-inside list-disc">
                       {recommendation.keywords.web_search.map((kw, i) => (
@@ -338,11 +338,11 @@ export default function CandidateProfilePage() {
                 </p>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">No recommendation yet.</p>
+              <p className="text-sm text-muted-foreground">No suggested searches yet.</p>
             )}
             <div className="flex items-center gap-3">
               <Button onClick={handleRegenerateRecommendation} disabled={analysisRun.status === "running"}>
-                {analysisRun.status === "running" ? "Regenerating..." : "Regenerate search keyword recommendations"}
+                {analysisRun.status === "running" ? "Regenerating..." : "Regenerate suggested searches"}
               </Button>
               {analysisRun.status === "failed" && (
                 <span className="text-sm text-destructive">

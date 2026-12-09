@@ -459,7 +459,7 @@ def iter_job_posting_batches(
 
     for q_index, full_query in enumerate(search_queries, start=1):
         if on_progress:
-            on_progress(f"Searching Gmail (query {q_index} of {total})...")
+            on_progress(f"Searching Gmail (search {q_index} of {total})...")
 
         message_ids = [
             mid
@@ -475,7 +475,7 @@ def iter_job_posting_batches(
             if message_id in skip_ids:
                 continue
             if on_progress and total_ids and (i == 1 or i % 5 == 0 or i == total_ids):
-                on_progress(f"Query {q_index} of {total}: fetched {i} of {total_ids} email(s)...")
+                on_progress(f"Search {q_index} of {total}: fetched {i} of {total_ids} email(s)...")
             try:
                 full = client.get_full_message(message_id)
             except Exception as exc:

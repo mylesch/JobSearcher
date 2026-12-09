@@ -165,7 +165,7 @@ def run_email_job_agent(
 
         if batch.candidates:
             report(
-                f"Query {batch.query_index} of {batch.total_queries}: "
+                f"Search {batch.query_index} of {batch.total_queries}: "
                 f"extracting details for {len(batch.candidates)} job link(s)..."
             )
         extracted = _extract_job_fields(batch.candidates)
@@ -189,7 +189,7 @@ def run_email_job_agent(
             )
 
         if batch_hits or batch.seen_message_ids:
-            report(f"Query {batch.query_index} of {batch.total_queries}: saving {len(batch_hits)} job(s)...")
+            report(f"Search {batch.query_index} of {batch.total_queries}: saving {len(batch_hits)} job(s)...")
             with get_connection() as conn:
                 for hit in batch_hits:
                     job_id, was_inserted = upsert_job(

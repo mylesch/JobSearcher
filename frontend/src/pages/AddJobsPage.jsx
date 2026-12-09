@@ -46,7 +46,7 @@ function TabBar({ active, onChange }) {
   );
 }
 
-// Editable search keyword recommendations -- not job recommendations, see
+// Editable suggested searches -- not job recommendations, see
 // docs/database-schema.md -- for one channel. Local to the browser until
 // Search is clicked; nothing here is persisted.
 function KeywordEditor({ keywords, onChange, disabled }) {
@@ -62,9 +62,9 @@ function KeywordEditor({ keywords, onChange, disabled }) {
 
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium text-muted-foreground">Search keyword recommendations</p>
+      <p className="text-sm font-medium text-muted-foreground">Suggested searches</p>
       {keywords.length === 0 && (
-        <p className="text-sm text-muted-foreground">No keywords yet -- add one below.</p>
+        <p className="text-sm text-muted-foreground">No searches yet -- add one below.</p>
       )}
       {keywords.map((keyword, i) => (
         <div key={i} className="flex items-center gap-2">
@@ -81,7 +81,7 @@ function KeywordEditor({ keywords, onChange, disabled }) {
             size="icon-sm"
             onClick={() => removeAt(i)}
             disabled={disabled}
-            aria-label="Remove keyword"
+            aria-label="Remove search"
           >
             ×
           </Button>
@@ -96,10 +96,10 @@ function KeywordEditor({ keywords, onChange, disabled }) {
   );
 }
 
-// Check Emails / Search the Web tabs share this: editable keyword boxes
-// seeded from this channel's search keyword recommendations, a Search
-// button, and -- once the run finishes -- a job-list view scoped to just
-// this run's jobs, not the full Job List.
+// Check Emails / Search the Web tabs share this: editable search boxes
+// seeded from this channel's suggested searches, a Search button, and --
+// once the run finishes -- a job-list view scoped to just this run's jobs,
+// not the full Job List.
 function KeywordSearchTab({ runType, suggestedKeywords }) {
   const [keywords, setKeywords] = useState(() =>
     suggestedKeywords.length > 0 ? suggestedKeywords : [""]
@@ -276,7 +276,7 @@ export default function AddJobsPage() {
         }
       })
       .catch(() => {
-        // No recommendation yet (or profile not reachable) -- keyword
+        // No suggested searches yet (or profile not reachable) -- search
         // boxes just start empty; not fatal to this page.
       });
   }, []);

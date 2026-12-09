@@ -105,7 +105,7 @@ message.
   tagged with that run's `agent_run_id` (includes jobs that already
   existed and were just re-sighted by this run, not only brand-new ones).
   Backed by the database, not local React state, so it's still correct
-  after navigating away to Job List and back, or reloading. The keyword
+  after navigating away to Job List and back, or reloading. The search
   boxes themselves (below) are **not** persisted — they reset to the
   latest suggestion on reload unless a search has already been submitted.
 - **Manual URL** tab: no `agent_runs` row (it's synchronous) — the
@@ -121,16 +121,16 @@ message.
   job-list view (click through to Job Detail as normal), not a bare
   "saved" message.
 - **Check Emails** and **Search the Web** both follow the same pattern,
-  but with **independent, differently-worded keyword sets** — the
-  Candidate Analysis Agent's **search keyword recommendations** are two
-  separate lists (one phrased for a Gmail search, one for a web search),
-  not one shared list reused on both tabs:
-  - **Keyword boxes:** labelled "Search keyword recommendations" (not
-    "job recommendations" — the agent isn't recommending jobs here, just
+  but with **independent, differently-worded sets of searches** — the
+  Candidate Analysis Agent's **suggested searches** are two separate
+  lists (one phrased for a Gmail search, one for a web search), not one
+  shared list reused on both tabs:
+  - **Search boxes:** labelled "Suggested searches" (not "job
+    recommendations" — the agent isn't recommending jobs here, just
     search terms). On opening the tab, pre-filled with the latest
-    `keyword_recommendations`' keywords for that tab's channel
+    `keyword_recommendations`' entries for that tab's channel
     (`recommendation_keywords` rows where `channel = 'email'` or
-    `'web_search'` respectively), one editable text box per keyword. Each
+    `'web_search'` respectively), one editable text box per search. Each
     box has a delete ("x") control; a "+ Add search" button appends a
     new empty box for the user's own search term. Editing/adding/deleting
     boxes is local to the browser until Search is clicked — nothing is
@@ -168,13 +168,12 @@ free-text instructions to the analysis agent. **First page being built.**
 **Data shown:** list of uploaded `candidate_documents` (type, title,
 filename, uploaded date) each with a download link; the user's
 `location`, `employment_types`, and `analysis_instructions`; the latest
-**search keyword recommendations** (`keyword_recommendations.notes`,
-plus its two `recommendation_keywords` lists — one labelled "Email
-search keywords", one "Web search keywords"), shown **read-only** here
-for reference — they're edited on the Add Jobs page before running a
-search. Labelled as search keyword recommendations, not job
-recommendations, since the agent isn't recommending specific jobs — only
-the terms to search for.
+**suggested searches** (`keyword_recommendations.notes`, plus its two
+`recommendation_keywords` lists — one labelled "Email searches", one
+"Web searches"), shown **read-only** here for reference — they're edited
+on the Add Jobs page before running a search. Labelled as suggested
+searches, not job recommendations, since the agent isn't recommending
+specific jobs — only the terms to search for.
 
 **Actions / inputs:**
 - Upload control per doc type (CV / LinkedIn / Other). On upload: the
@@ -187,20 +186,19 @@ the terms to search for.
   the agent next time it runs): a `location` text field, an
   `employment_types` multi-select (remote / hybrid / on-site), and a
   free-text `analysis_instructions` box. Location and employment type are
-  baked into the agent's generated keyword phrasing itself (e.g.
+  baked into the agent's generated search phrasing itself (e.g.
   "Solution Architect Oxford UK remote hybrid") rather than applied as a
   separate filter anywhere downstream — neither the Research Agent nor
   the Email Job Ingest Agent does any filtering beyond running each
-  approved keyword verbatim.
-- "Regenerate search keyword recommendations" button (re-runs the
-  Candidate Analysis Agent) — same background/poll/status/
-  disabled-while-running pattern as Add Jobs' two triggers,
-  `agent_runs(run_type = 'candidate_analysis')`. Replaces both keyword
-  lists outright: it inserts a new `keyword_recommendations` row (with
-  fresh `recommendation_keywords` for both channels), and everywhere that
-  reads "the latest" recommendation — this page and both Add Jobs tabs —
-  switches to it. The superseded row/keywords aren't deleted, just no
-  longer the one anything reads.
+  approved search verbatim.
+- "Regenerate suggested searches" button (re-runs the Candidate Analysis
+  Agent) — same background/poll/status/disabled-while-running pattern as
+  Add Jobs' two triggers, `agent_runs(run_type = 'candidate_analysis')`.
+  Replaces both lists outright: it inserts a new `keyword_recommendations`
+  row (with fresh `recommendation_keywords` for both channels), and
+  everywhere that reads "the latest" recommendation — this page and both
+  Add Jobs tabs — switches to it. The superseded row/searches aren't
+  deleted, just no longer the one anything reads.
 
 ## Out of scope for this doc
 
