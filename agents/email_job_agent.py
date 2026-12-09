@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 
@@ -8,7 +9,7 @@ from langfuse import get_client
 from langfuse.langchain import CallbackHandler
 from pydantic import BaseModel
 
-from agents.gmail_tools import DEFAULT_SEARCH_QUERIES, search_job_postings
+from agents.gmail_tools import DEFAULT_SEARCH_QUERIES, build_gmail_client, iter_job_posting_batches
 from db.repository import (
     get_connection,
     get_processed_email_ids,
@@ -22,7 +23,7 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-# Deliberately not an agent: search_job_postings already decided which
+# Deliberately not an agent: iter_job_posting_batches already decided which
 # emails matter and which links in them are genuine job postings
 # (deterministically -- see gmail_tools.py). All that's left is pulling
 # structured fields out of context we already know is relevant, so a
@@ -120,7 +121,16 @@ def _extract_job_fields(candidates: list[dict]) -> list[ExtractedJobField | None
     return [by_index.get(i) for i in range(len(candidates))]
 
 
-def run_email_job_agent(queries: list[str] = DEFAULT_SEARCH_QUERIES, force_reprocess: bool = False) -> dict:
+def run_email_job_agent(
+    queries: list[str] = DEFAULT_SEARCH_QUERIES,
+    force_reprocess: bool = False,
+    agent_run_id: str | None = None,
+    on_progress: Callable[[str], None] | None = None,
+) -> dict:
+    def report(message: str) -> None:
+        if on_progress:
+            on_progress(message)
+
     try:
         with get_connection() as conn:
             already_processed_ids = get_processed_email_ids(conn)
@@ -133,77 +143,105 @@ def run_email_job_agent(queries: list[str] = DEFAULT_SEARCH_QUERIES, force_repro
         logger.warning("Could not load already-processed email ids from the DB; continuing without them", exc_info=True)
         already_processed_ids = set()
 
-    search_result = search_job_postings(
-        queries=queries, already_processed_ids=already_processed_ids, force_reprocess=force_reprocess
-    )
-    extracted = _extract_job_fields(search_result.candidates)
+    client = build_gmail_client()
 
-    hits: list[EmailJobHit] = []
-    for candidate, fields in zip(search_result.candidates, extracted):
-        if fields is not None:
-            title, company, location, summary = fields.title, fields.company, fields.location, fields.summary
-        else:
-            title, company, location, summary = candidate["link_text"], None, None, candidate["snippet"]
-        hits.append(
-            EmailJobHit(
-                title=title,
-                company=company,
-                location=location,
-                url=candidate["link_url"],
-                summary=summary,
-                source_message_id=candidate["message_id"],
-                source_dated_at=_parse_email_date(candidate.get("date", "")),
-            )
-        )
-
+    all_hits: list[EmailJobHit] = []
+    all_seen_message_ids: set[str] = set()
     inserted = 0
     updated = 0
-    with get_connection() as conn:
-        for hit in hits:
-            job_id, was_inserted = upsert_job(
-                conn,
-                dedupe_key=normalize_job_url(hit.url),
-                title=hit.title,
-                company=hit.company,
-                location=hit.location,
-                url=hit.url,
-                overview=hit.summary,
-                discovered_via="email",
-                raw_data=hit.model_dump(mode="json"),
+
+    # One query's batch at a time, persisted (and labeled in Gmail) before
+    # moving to the next -- see iter_job_posting_batches' docstring. A
+    # crash or exhausted retry partway through a long query list only
+    # costs the in-flight batch, not every earlier query's results too.
+    for batch in iter_job_posting_batches(
+        client,
+        queries=queries,
+        already_processed_ids=already_processed_ids,
+        force_reprocess=force_reprocess,
+        on_progress=report,
+    ):
+        all_seen_message_ids |= batch.seen_message_ids
+
+        if batch.candidates:
+            report(
+                f"Query {batch.query_index} of {batch.total_queries}: "
+                f"extracting details for {len(batch.candidates)} job link(s)..."
             )
-            record_sighting(
-                conn,
-                job_id=job_id,
-                channel="email",
-                source_ref=hit.source_message_id,
-                raw_payload=hit.model_dump(mode="json"),
-                source_dated_at=hit.source_dated_at,
-            )
-            if was_inserted:
-                inserted += 1
+        extracted = _extract_job_fields(batch.candidates)
+
+        batch_hits: list[EmailJobHit] = []
+        for candidate, fields in zip(batch.candidates, extracted):
+            if fields is not None:
+                title, company, location, summary = fields.title, fields.company, fields.location, fields.summary
             else:
-                updated += 1
-        # Record every email examined this run, hit or not, so it's never
-        # re-fetched/re-analyzed again even if the Gmail label below fails
-        # to apply.
-        record_processed_emails(conn, search_result.seen_message_ids)
-        conn.commit()
+                title, company, location, summary = candidate["link_text"], None, None, candidate["snippet"]
+            batch_hits.append(
+                EmailJobHit(
+                    title=title,
+                    company=company,
+                    location=location,
+                    url=candidate["link_url"],
+                    summary=summary,
+                    source_message_id=candidate["message_id"],
+                    source_dated_at=_parse_email_date(candidate.get("date", "")),
+                )
+            )
 
-    try:
-        search_result.mark_processed(search_result.seen_message_ids)
-    except Exception:
-        logger.warning(
-            "Failed to apply the processed label in Gmail; DB tracking still "
-            "prevents re-processing, but future searches may re-fetch these "
-            "messages until the label is applied.",
-            exc_info=True,
-        )
+        if batch_hits or batch.seen_message_ids:
+            report(f"Query {batch.query_index} of {batch.total_queries}: saving {len(batch_hits)} job(s)...")
+            with get_connection() as conn:
+                for hit in batch_hits:
+                    job_id, was_inserted = upsert_job(
+                        conn,
+                        dedupe_key=normalize_job_url(hit.url),
+                        title=hit.title,
+                        company=hit.company,
+                        location=hit.location,
+                        url=hit.url,
+                        overview=hit.summary,
+                        discovered_via="email",
+                        raw_data=hit.model_dump(mode="json"),
+                    )
+                    record_sighting(
+                        conn,
+                        job_id=job_id,
+                        agent_run_id=agent_run_id,
+                        channel="email",
+                        source_ref=hit.source_message_id,
+                        raw_payload=hit.model_dump(mode="json"),
+                        source_dated_at=hit.source_dated_at,
+                    )
+                    if was_inserted:
+                        inserted += 1
+                    else:
+                        updated += 1
+                # Record every email examined in this batch, hit or not, so
+                # it's never re-fetched/re-analyzed again even if the Gmail
+                # label below fails to apply.
+                record_processed_emails(conn, batch.seen_message_ids)
+                conn.commit()
 
+            try:
+                client.mark_processed(batch.seen_message_ids)
+            except Exception:
+                logger.warning(
+                    "Failed to apply the processed label in Gmail for query %d of %d; DB tracking "
+                    "still prevents re-processing, but future searches may re-fetch these messages "
+                    "until the label is applied.",
+                    batch.query_index,
+                    batch.total_queries,
+                    exc_info=True,
+                )
+
+        all_hits.extend(batch_hits)
+
+    report("Done.")
     return {
-        "hits": hits,
+        "hits": all_hits,
         "inserted": inserted,
         "updated": updated,
-        "emails_scanned": len(search_result.seen_message_ids),
+        "emails_scanned": len(all_seen_message_ids),
     }
 
 

@@ -7,7 +7,3 @@ class JobHit(BaseModel):
     location: str | None = None
     url: str
     summary: str
-
-
-class ResearchResult(BaseModel):
-    hits: list[JobHit]

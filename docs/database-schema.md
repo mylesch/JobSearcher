@@ -30,13 +30,49 @@ stand the database up.
   serve a download straight from a query. Revisit only if upload volume
   or file size grows enough to make that cumbersome.
 - **Candidate docs/recommendations are modelled now even though phase 1 uses
-  a hardcoded CV and search term** (per CLAUDE.md), so the Research Agent's
-  recommendation is durable and jobs can be traced back to the
-  recommendation that produced them (`jobs.recommendation_id`).
+  a hardcoded CV and search term** (per CLAUDE.md), so the Candidate
+  Analysis Agent's recommendation is durable and jobs can be traced back to
+  the recommendation that produced them (`jobs.recommendation_id`).
+- **The Candidate Analysis Agent produces *search keyword recommendations*,
+  not job recommendations** — the original idea (the agent picking a
+  target job type) has been superseded by it suggesting search terms
+  instead, which is why the table is `keyword_recommendations` rather
+  than, say, `job_recommendations`, and the agent's own output is a list
+  of keywords (`recommendation_keywords`), not a single free-text field.
+- **That keyword list is actually two independent lists, one per search
+  channel** (`recommendation_keywords.channel`: `email` or `web_search`),
+  because email and web searches want differently-phrased terms. The Add
+  Jobs page seeds each tab's editable keyword boxes from the matching
+  channel's list, and the Research Agent / Email Job Ingest Agent each run
+  one search per approved keyword, verbatim — neither agent decides its
+  own search terms any more. Box edits aren't saved until the user runs a
+  search, at which point the submitted list is kept on the triggering
+  `agent_runs` row (`agent_runs.keywords`), not written back to
+  `recommendation_keywords`.
+- **Regenerating recommendations replaces both keyword lists outright**,
+  not additively: "Regenerate search keyword recommendations" inserts a
+  new `keyword_recommendations` row (with fresh `recommendation_keywords`
+  for both channels), and every reader of "the latest recommendation"
+  (Candidate Profile, both Add Jobs tabs) picks that one up. The superseded
+  row and its keywords aren't deleted, just no longer the one anything
+  queries for "latest".
+- **`job_sightings.agent_run_id` ties a sighting back to the background run
+  that produced it.** This is what lets the Add Jobs page show "just the
+  jobs this run touched" instead of the full Job List after a Check
+  Emails/Search the Web run completes — including jobs that already
+  existed and were merely re-sighted, not only brand-new ones. Null for
+  manual adds, which have no `agent_runs` row to point to.
+- **Check Emails / Search the Web commit incrementally, one query/keyword
+  at a time, not once at the very end.** Each batch's jobs, sightings, and
+  (for email) processed-message/label state are persisted before the next
+  query or keyword starts, and `agent_runs.progress` is updated alongside.
+  A crash or exhausted retry partway through only loses the in-flight
+  batch, not every query/keyword already completed in that run.
 - **No *execution trace* table.** LangFuse already owns detailed
   step-by-step observability for agent runs. `agent_runs` (below) is a
   different, narrower thing: one row per background-triggered run (Check
-  Emails / Search the Web / Regenerate recommendation from the UI),
+  Emails / Search the Web / Regenerate search keyword recommendations
+  from the UI),
   holding just enough state — status, start/finish time, a result
   summary — for the UI to show "is this already running" across page
   navigation and reloads, and to stop the same run type being triggered
@@ -60,12 +96,14 @@ stand the database up.
 ```mermaid
 erDiagram
     users ||--o{ candidate_documents : uploads
-    users ||--o{ candidate_recommendations : receives
+    users ||--o{ keyword_recommendations : receives
     users ||--o{ job_feedback : gives
     users ||--o{ agent_runs : triggers
-    candidate_recommendations ||--o{ jobs : drives
+    keyword_recommendations ||--o{ recommendation_keywords : suggests
+    keyword_recommendations ||--o{ jobs : drives
     jobs ||--o{ job_sightings : "found via"
     jobs ||--o{ job_feedback : "reviewed in"
+    agent_runs ||--o{ job_sightings : produces
 ```
 
 ## Tables
@@ -79,7 +117,9 @@ as a table since every other table hangs off a user.
 | `id` | `uuid` PK | |
 | `email` | `text` unique, not null | |
 | `display_name` | `text` | |
-| `analysis_instructions` | `text` | free-text instructions to the Candidate Analysis Agent (use case 1); persists across regenerations, unlike `candidate_recommendations.notes` which is the agent's output from one run |
+| `analysis_instructions` | `text` | free-text instructions to the Candidate Analysis Agent (use case 1); persists across regenerations, unlike `keyword_recommendations.notes` which is the agent's output from one run |
+| `location` | `text` | structured input to the Candidate Analysis Agent, alongside `analysis_instructions` -- baked into its generated keyword phrasing, since nothing downstream applies it as a separate filter |
+| `employment_types` | `employment_type[]` | not null, default `{}`; same purpose as `location` -- which of remote/hybrid/onsite to bake into generated keywords |
 | `created_at` | `timestamptz` | default `now()` |
 
 ### `candidate_documents`
@@ -101,21 +141,37 @@ and **extracted plain text**, which is what the agent actually reads.
 | `source_url` | `text` | original URL, if the doc came from a link (e.g. a LinkedIn profile) rather than a file upload |
 | `uploaded_at` | `timestamptz` | default `now()` |
 
-### `candidate_recommendations`
-Output of the Candidate Analysis Agent: the job profile and location
-constraints passed to the Research Agent. Workflow step 1 -> 2.
+### `keyword_recommendations`
+Output of the Candidate Analysis Agent: a **search keyword recommendation**
+(not a job recommendation — see design note above), i.e. its rationale plus
+the suggested search keywords (`recommendation_keywords`, below) passed on
+to the Add Jobs page. Workflow step 1 -> 2.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `uuid` PK | |
 | `user_id` | `uuid` FK -> `users.id`, cascade delete | |
-| `target_roles` | `text` not null | e.g. "Solution Architect or Consultant" |
-| `location` | `text` | |
-| `radius_miles` | `int` | |
-| `include_remote` | `boolean` | default `true` |
-| `include_hybrid` | `boolean` | default `true` |
 | `notes` | `text` | agent's rationale, if any |
 | `generated_at` | `timestamptz` | default `now()` |
+
+### `recommendation_keywords`
+The Candidate Analysis Agent's suggested search keywords for a
+recommendation — one row per keyword, tagged with which channel it's
+phrased for. Seeds the editable keyword boxes on the matching Add Jobs tab
+(Check Emails for `channel = 'email'`, Search the Web for `channel =
+'web_search'`); see the design notes above. Only changes when the
+Candidate Analysis Agent re-runs ("Regenerate search keyword
+recommendations"), which replaces both channels' lists outright — a
+user's in-tab edits aren't written back here, only kept on the
+`agent_runs` row for the search they run.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `recommendation_id` | `uuid` FK -> `keyword_recommendations.id`, cascade delete | |
+| `channel` | `keyword_channel` enum | `email` \| `web_search` — which Add Jobs tab this keyword seeds |
+| `keyword` | `text` not null | e.g. "Solution Architect London remote" |
+| `created_at` | `timestamptz` | default `now()` |
 
 ### `jobs`
 The core table: one row per distinct vacancy, holding both the posting data
@@ -127,7 +183,7 @@ the workflow (steps 2-4) actually work.
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `uuid` PK | |
-| `recommendation_id` | `uuid` FK -> `candidate_recommendations.id`, nullable | null for manually-added jobs |
+| `recommendation_id` | `uuid` FK -> `keyword_recommendations.id`, nullable | null for manually-added jobs |
 | `dedupe_key` | `text` unique, not null | normalized hash the Job Matcher Agent uses to detect repeats |
 | `title` | `text` not null | |
 | `company` | `text` | |
@@ -157,6 +213,7 @@ search).
 |---|---|---|
 | `id` | `uuid` PK | |
 | `job_id` | `uuid` FK -> `jobs.id`, cascade delete | |
+| `agent_run_id` | `uuid` FK -> `agent_runs.id`, nullable | which background run produced this sighting; null for manual adds |
 | `channel` | `discovery_channel` enum | |
 | `source_ref` | `text` | URL, Gmail message/thread id, or null for manual |
 | `raw_payload` | `jsonb` | the raw hit as the agent returned it, pre-merge |
@@ -189,9 +246,9 @@ record keyed on Gmail's own message id.
 
 ### `agent_runs`
 One row per background-triggered agent run started from the UI (Check
-Emails, Search the Web, and later Regenerate recommendation). Lets the UI
-show live status across navigation/reload, and stops a user starting the
-same run type twice while one's already in flight.
+Emails, Search the Web, Regenerate search keyword recommendations). Lets
+the UI show live status across navigation/reload, and stops a user
+starting the same run type twice while one's already in flight.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -199,7 +256,9 @@ same run type twice while one's already in flight.
 | `user_id` | `uuid` FK -> `users.id`, cascade delete | |
 | `run_type` | `agent_run_type` enum | which trigger started this run |
 | `status` | `agent_run_status` enum | `running` \| `done` \| `failed`; default `running` |
+| `keywords` | `jsonb` | the approved keyword-box contents this run searched with, verbatim (one entry per box); null for `candidate_analysis` runs, which don't take keywords |
 | `result_summary` | `jsonb` | e.g. `{"new_jobs": 5, "updated_jobs": 2}`, or an error message on failure |
+| `progress` | `text` | nullable, human-readable status while `running` (e.g. "Query 2 of 3: fetched 12 of 40 emails..."), updated in place as the run goes so the Add Jobs page's poll shows live progress instead of just a spinner; stale/irrelevant once the row leaves `running` |
 | `started_at` | `timestamptz` | default `now()` |
 | `finished_at` | `timestamptz` | nullable; set when status leaves `running` |
 
@@ -214,6 +273,9 @@ per `(user_id, run_type)`.
 - `role_class`: `internal`, `vendor`, `consultant`
 - `job_status`: `new`, `reviewed`, `applied`, `rejected`, `archived`
 - `discovery_channel`: `web_search`, `email`, `manual`
+- `keyword_channel`: `email`, `web_search` — which Add Jobs tab a
+  `recommendation_keywords` row seeds
+- `employment_type`: `remote`, `hybrid`, `onsite` — `users.employment_types`
 - `agent_run_type`: `email_check`, `web_search`, `candidate_analysis`
 - `agent_run_status`: `running`, `done`, `failed`
 

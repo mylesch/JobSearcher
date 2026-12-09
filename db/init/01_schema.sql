@@ -8,6 +8,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TYPE role_class AS ENUM ('internal', 'vendor', 'consultant');
 CREATE TYPE job_status AS ENUM ('new', 'reviewed', 'applied', 'rejected', 'archived');
 CREATE TYPE discovery_channel AS ENUM ('web_search', 'email', 'manual');
+CREATE TYPE keyword_channel AS ENUM ('email', 'web_search');
+CREATE TYPE employment_type AS ENUM ('remote', 'hybrid', 'onsite');
 CREATE TYPE agent_run_type AS ENUM ('email_check', 'web_search', 'candidate_analysis');
 CREATE TYPE agent_run_status AS ENUM ('running', 'done', 'failed');
 
@@ -23,6 +25,12 @@ CREATE TABLE users (
     email TEXT NOT NULL UNIQUE,
     display_name TEXT,
     analysis_instructions TEXT,
+    -- Structured inputs to the Candidate Analysis Agent, alongside
+    -- analysis_instructions -- baked into the generated keyword phrasing
+    -- itself (e.g. "Solution Architect Oxford UK remote"), since nothing
+    -- downstream applies them as a separate filter.
+    location TEXT,
+    employment_types employment_type[] NOT NULL DEFAULT '{}',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -41,23 +49,56 @@ CREATE TABLE candidate_documents (
 
 CREATE INDEX idx_candidate_documents_user_id ON candidate_documents(user_id);
 
-CREATE TABLE candidate_recommendations (
+-- The Candidate Analysis Agent's output is a *search keyword*
+-- recommendation, not a job recommendation -- see docs/database-schema.md.
+-- Its rationale lives here; the actual suggested keywords (two independent
+-- lists, one per search channel) live in recommendation_keywords below.
+CREATE TABLE keyword_recommendations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    target_roles TEXT NOT NULL,
-    location TEXT,
-    radius_miles INT,
-    include_remote BOOLEAN NOT NULL DEFAULT true,
-    include_hybrid BOOLEAN NOT NULL DEFAULT true,
     notes TEXT,
     generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_candidate_recommendations_user_id ON candidate_recommendations(user_id);
+CREATE INDEX idx_keyword_recommendations_user_id ON keyword_recommendations(user_id);
+
+CREATE TABLE recommendation_keywords (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    recommendation_id UUID NOT NULL REFERENCES keyword_recommendations(id) ON DELETE CASCADE,
+    channel keyword_channel NOT NULL,
+    keyword TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_recommendation_keywords_recommendation_id ON recommendation_keywords(recommendation_id);
+
+-- Background-triggered agent runs started from the UI (Check Emails,
+-- Search the Web, Regenerate search keyword recommendations). A thin
+-- UI-facing status record, not an execution trace -- see
+-- docs/database-schema.md.
+CREATE TABLE agent_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    run_type agent_run_type NOT NULL,
+    status agent_run_status NOT NULL DEFAULT 'running',
+    keywords JSONB,
+    result_summary JSONB,
+    progress TEXT,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+
+CREATE INDEX idx_agent_runs_user_type_started
+    ON agent_runs(user_id, run_type, started_at DESC);
+
+-- At most one in-flight run per (user, run_type) at a time.
+CREATE UNIQUE INDEX idx_agent_runs_one_active_per_type
+    ON agent_runs(user_id, run_type)
+    WHERE status = 'running';
 
 CREATE TABLE jobs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    recommendation_id UUID REFERENCES candidate_recommendations(id) ON DELETE SET NULL,
+    recommendation_id UUID REFERENCES keyword_recommendations(id) ON DELETE SET NULL,
     dedupe_key TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     company TEXT,
@@ -88,9 +129,14 @@ CREATE TRIGGER trg_jobs_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
 
+-- agent_run_id ties a sighting back to the background run that produced
+-- it, so the Add Jobs page can show "just the jobs this run touched"
+-- (including re-sighted, not just brand-new, jobs). Null for manual adds,
+-- which have no agent_runs row.
 CREATE TABLE job_sightings (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     job_id UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    agent_run_id UUID REFERENCES agent_runs(id) ON DELETE SET NULL,
     channel discovery_channel NOT NULL,
     source_ref TEXT,
     raw_payload JSONB,
@@ -99,6 +145,7 @@ CREATE TABLE job_sightings (
 );
 
 CREATE INDEX idx_job_sightings_job_id ON job_sightings(job_id);
+CREATE INDEX idx_job_sightings_agent_run_id ON job_sightings(agent_run_id);
 
 CREATE TABLE job_feedback (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -122,24 +169,3 @@ CREATE TABLE processed_emails (
     message_id TEXT PRIMARY KEY,
     processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- Background-triggered agent runs started from the UI (Check Emails,
--- Search the Web, later Regenerate recommendation). A thin UI-facing
--- status record, not an execution trace -- see docs/database-schema.md.
-CREATE TABLE agent_runs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    run_type agent_run_type NOT NULL,
-    status agent_run_status NOT NULL DEFAULT 'running',
-    result_summary JSONB,
-    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    finished_at TIMESTAMPTZ
-);
-
-CREATE INDEX idx_agent_runs_user_type_started
-    ON agent_runs(user_id, run_type, started_at DESC);
-
--- At most one in-flight run per (user, run_type) at a time.
-CREATE UNIQUE INDEX idx_agent_runs_one_active_per_type
-    ON agent_runs(user_id, run_type)
-    WHERE status = 'running';

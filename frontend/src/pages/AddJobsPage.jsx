@@ -1,21 +1,111 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { getJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { JobResultsTable } from "@/components/jobs/JobResultsTable";
+import { cn } from "cn";
 
-function AgentRunButton({ runType, label }) {
+const TABS = [
+  { value: "manual", label: "Manual URL" },
+  { value: "email_check", label: "Check Emails" },
+  { value: "web_search", label: "Search the Web" },
+];
+
+function TabBar({ active, onChange }) {
+  return (
+    <div className="mb-6 flex gap-1 border-b">
+      {TABS.map((tab) => (
+        <button
+          key={tab.value}
+          type="button"
+          onClick={() => onChange(tab.value)}
+          className={cn(
+            "-mb-px border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+            active === tab.value
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          )}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Editable search keyword recommendations -- not job recommendations, see
+// docs/database-schema.md -- for one channel. Local to the browser until
+// Search is clicked; nothing here is persisted.
+function KeywordEditor({ keywords, onChange, disabled }) {
+  function updateAt(index, value) {
+    onChange(keywords.map((k, i) => (i === index ? value : k)));
+  }
+  function removeAt(index) {
+    onChange(keywords.filter((_, i) => i !== index));
+  }
+  function add() {
+    onChange([...keywords, ""]);
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm font-medium text-muted-foreground">Search keyword recommendations</p>
+      {keywords.length === 0 && (
+        <p className="text-sm text-muted-foreground">No keywords yet -- add one below.</p>
+      )}
+      {keywords.map((keyword, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <Input
+            value={keyword}
+            onChange={(e) => updateAt(i, e.target.value)}
+            placeholder="e.g. Solution Architect London remote"
+            disabled={disabled}
+            className="flex-1"
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => removeAt(i)}
+            disabled={disabled}
+            aria-label="Remove keyword"
+          >
+            ×
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button type="button" variant="outline" size="sm" onClick={add} disabled={disabled}>
+          + Add search
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// Check Emails / Search the Web tabs share this: editable keyword boxes
+// seeded from this channel's search keyword recommendations, a Search
+// button, and -- once the run finishes -- a job-list view scoped to just
+// this run's jobs, not the full Job List.
+function KeywordSearchTab({ runType, suggestedKeywords }) {
+  const [keywords, setKeywords] = useState(() =>
+    suggestedKeywords.length > 0 ? suggestedKeywords : [""]
+  );
   const [run, setRun] = useState({ status: "idle" });
+  const [error, setError] = useState(null);
   const pollRef = useRef(null);
 
-  function load() {
-    return getJson(`/api/agent-runs/${runType}`).then(setRun);
+  function loadRun() {
+    return getJson(`/api/agent-runs/${runType}`).then((data) => {
+      setRun(data);
+      return data;
+    });
   }
 
   useEffect(() => {
-    load();
+    loadRun();
     return () => clearInterval(pollRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -23,7 +113,7 @@ function AgentRunButton({ runType, label }) {
   useEffect(() => {
     if (run.status === "running" && !pollRef.current) {
       pollRef.current = setInterval(() => {
-        load().then((r) => {
+        loadRun().then((r) => {
           if (r.status !== "running") {
             clearInterval(pollRef.current);
             pollRef.current = null;
@@ -39,51 +129,85 @@ function AgentRunButton({ runType, label }) {
     };
   }, [run.status]);
 
-  async function start() {
+  const nonEmptyKeywords = keywords.map((k) => k.trim()).filter(Boolean);
+  const isRunning = run.status === "running";
+
+  async function startSearch() {
+    setError(null);
     try {
-      const started = await postJson(`/api/agent-runs/${runType}`, {});
+      const started = await postJson(`/api/agent-runs/${runType}`, { keywords: nonEmptyKeywords });
       setRun(started);
     } catch (err) {
-      setRun({ status: "failed", result_summary: { error: err.message } });
+      setError(err.message);
     }
   }
 
+  function updateJobInResults(jobId, patch) {
+    setRun((prev) => ({
+      ...prev,
+      jobs: (prev.jobs ?? []).map((j) => (j.id === jobId ? { ...j, ...patch } : j)),
+    }));
+  }
+
   return (
-    <div className="flex items-center gap-3">
-      <Button onClick={start} disabled={run.status === "running"}>
-        {run.status === "running" ? `${label} (running...)` : label}
-      </Button>
-      {run.status === "done" && run.result_summary && (
-        <span className="text-sm text-muted-foreground">
-          Last run: {run.result_summary.new_jobs ?? 0} new,{" "}
-          {run.result_summary.updated_jobs ?? 0} updated
-          {run.result_summary.emails_scanned != null
-            ? ` (${run.result_summary.emails_scanned} emails scanned)`
-            : ""}
-        </span>
-      )}
-      {run.status === "failed" && (
-        <span className="text-sm text-destructive">
-          Failed: {run.result_summary?.error ?? "unknown error"}
-        </span>
+    <div className="flex flex-col gap-6">
+      <Card className="max-w-2xl">
+        <CardHeader>
+          <CardTitle>{TABS.find((t) => t.value === runType)?.label}</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <KeywordEditor keywords={keywords} onChange={setKeywords} disabled={isRunning} />
+          <div className="flex items-center gap-3">
+            <Button onClick={startSearch} disabled={isRunning || nonEmptyKeywords.length === 0}>
+              {isRunning ? "Running..." : "Search"}
+            </Button>
+            {isRunning && run.progress && (
+              <span className="text-sm text-muted-foreground">{run.progress}</span>
+            )}
+            {run.status === "done" && (
+              <span className="text-sm text-muted-foreground">
+                {run.result_summary?.new_jobs ?? 0} new,{" "}
+                {run.result_summary?.updated_jobs ?? 0} updated
+                {run.result_summary?.emails_scanned != null
+                  ? ` (${run.result_summary.emails_scanned} emails scanned)`
+                  : ""}
+              </span>
+            )}
+            {run.status === "failed" && (
+              <span className="text-sm text-destructive">
+                Failed: {run.result_summary?.error ?? "unknown error"}
+              </span>
+            )}
+          </div>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+        </CardContent>
+      </Card>
+
+      {run.status === "done" && (
+        <JobResultsTable
+          jobs={run.jobs ?? []}
+          onJobUpdate={updateJobInResults}
+          emptyMessage="This run didn't find any jobs."
+        />
       )}
     </div>
   );
 }
 
-export default function AddJobsPage() {
-  const navigate = useNavigate();
+function ManualUrlTab() {
   const [url, setUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [job, setJob] = useState(null);
 
-  async function handleAddUrl(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
     try {
-      const job = await postJson("/api/jobs/manual", { url });
-      navigate(`/jobs/${job.id}`);
+      const created = await postJson("/api/jobs/manual", { url });
+      setJob(created);
+      setUrl("");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -91,51 +215,78 @@ export default function AddJobsPage() {
     }
   }
 
+  function updateJob(jobId, patch) {
+    setJob((prev) => (prev && prev.id === jobId ? { ...prev, ...patch } : prev));
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card className="max-w-2xl">
+        <CardHeader>
+          <CardTitle>Manual URL</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSubmit} className="flex gap-2">
+            <Input
+              type="url"
+              placeholder="https://..."
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              className="flex-1"
+            />
+            <Button type="submit" disabled={submitting}>
+              {submitting ? "Adding..." : "Add"}
+            </Button>
+          </form>
+          {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+        </CardContent>
+      </Card>
+
+      {job && <JobResultsTable jobs={[job]} onJobUpdate={updateJob} />}
+    </div>
+  );
+}
+
+export default function AddJobsPage() {
+  const [activeTab, setActiveTab] = useState("manual");
+  const [recommendationKeywords, setRecommendationKeywords] = useState({
+    email: [],
+    web_search: [],
+  });
+
+  useEffect(() => {
+    getJson("/api/candidate-profile")
+      .then((data) => {
+        if (data.recommendation?.keywords) {
+          setRecommendationKeywords(data.recommendation.keywords);
+        }
+      })
+      .catch(() => {
+        // No recommendation yet (or profile not reachable) -- keyword
+        // boxes just start empty; not fatal to this page.
+      });
+  }, []);
+
   return (
     <PageShell>
       <h1 className="mb-6 text-2xl font-semibold tracking-tight">Add Jobs</h1>
 
-      <div className="flex max-w-2xl flex-col gap-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Add Job URL</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleAddUrl} className="flex gap-2">
-              <Input
-                type="url"
-                placeholder="https://..."
-                required
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                className="flex-1"
-              />
-              <Button type="submit" disabled={submitting}>
-                {submitting ? "Adding..." : "Add"}
-              </Button>
-            </form>
-            {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
-          </CardContent>
-        </Card>
+      <TabBar active={activeTab} onChange={setActiveTab} />
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Check Emails</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <AgentRunButton runType="email_check" label="Check Emails" />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Search the Web</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <AgentRunButton runType="web_search" label="Search the Web" />
-          </CardContent>
-        </Card>
-      </div>
+      {activeTab === "manual" && <ManualUrlTab />}
+      {activeTab === "email_check" && (
+        <KeywordSearchTab
+          runType="email_check"
+          suggestedKeywords={recommendationKeywords.email ?? []}
+        />
+      )}
+      {activeTab === "web_search" && (
+        <KeywordSearchTab
+          runType="web_search"
+          suggestedKeywords={recommendationKeywords.web_search ?? []}
+        />
+      )}
     </PageShell>
   );
 }

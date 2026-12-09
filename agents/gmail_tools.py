@@ -15,7 +15,6 @@ from bs4 import BeautifulSoup
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build as build_api_resource
 from googleapiclient.errors import HttpError
-from langchain_core.tools import tool
 from langchain_google_community.gmail.utils import get_google_credentials
 
 # "spawn", not the Linux default "fork": each worker starts a clean
@@ -40,7 +39,7 @@ GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 PROCESSED_LABEL_NAME = "JobSearcher-Processed"
 
 # The fixed query list for the Email Job Ingest Agent's deterministic,
-# exhaustive inbox scan (see search_job_postings). Seeded from the queries
+# exhaustive inbox scan (see iter_job_posting_batches). Seeded from the queries
 # an earlier agentic run actually used -- which turned out to be exactly
 # the three examples given in that agent's old prompt, verbatim, not
 # anything the model chose itself. from:linkedin.com is doing almost all
@@ -62,11 +61,15 @@ PROCESSED_LABEL_NAME = "JobSearcher-Processed"
 # unrestricted set is what blew Gmail's per-minute quota the first time
 # this ran with real pagination; it was also never what we wanted; a
 # genuinely new job alert shows up in the inbox, not in a years-old
-# archived thread.
+# archived thread. iter_job_posting_batches appends in:inbox to every query
+# itself (not left to the query text), since these three are no longer
+# the only queries it ever runs -- user-/agent-supplied keywords from the
+# Add Jobs page go through the same function with no guarantee they
+# think to scope themselves.
 DEFAULT_SEARCH_QUERIES = [
-    "from:linkedin.com in:inbox",
-    'subject:(job alert OR "jobs for you" OR "new jobs" OR "job recommendations" OR "job recommendation") in:inbox',
-    "(hiring OR vacancy OR opportunity OR recruiter) in:inbox",
+    "from:linkedin.com",
+    'subject:(job alert OR "jobs for you" OR "new jobs" OR "job recommendations" OR "job recommendation")',
+    "(hiring OR vacancy OR opportunity OR recruiter)",
 ]
 
 # Deterministic "is this actually a job posting link, not nav/social/
@@ -109,7 +112,7 @@ _RETRY_BACKOFF_SECONDS = 1.5
 
 # Gmail enforces a per-user quota over a rolling ~60s-ish window (observed
 # as HttpError 403 "Quota exceeded for quota metric 'Total Query Cost' and
-# limit 'Units per minute per user'"). search_job_postings' exhaustive
+# limit 'Units per minute per user'"). iter_job_posting_batches' exhaustive
 # pagination can surface a large historical backlog (every never-labeled
 # email the fixed queries ever matched, not just the last 15), so this is
 # a real, expected condition on an inbox with a long tail, not a bug to
@@ -235,6 +238,13 @@ def build_gmail_credentials():
         token_file=os.getenv("GMAIL_TOKEN_PATH", "token.json"),
         client_secrets_file=os.getenv("GMAIL_CREDENTIALS_PATH", "credentials.json"),
     )
+
+
+def build_gmail_client() -> "_GmailClient":
+    """The one resilient client a caller needs for both iter_job_posting_batches
+    and client.mark_processed -- built once so a caller that persists each
+    batch as it arrives can label it processed in Gmail right away too."""
+    return _GmailClient(_credentials_to_info(build_gmail_credentials()))
 
 
 class _GmailClient:
@@ -378,104 +388,36 @@ class _GmailClient:
 
 
 @dataclass
-class GmailJobTools:
-    tools: list
-    # Every message id the search tool actually fetched this run, hit or
-    # not -- the caller persists these (DB + Gmail label) so future runs
-    # don't re-fetch/re-analyze the same emails. Mutated in place by the
-    # tool as it runs, so read it only after the agent has finished.
-    seen_message_ids: set[str] = field(default_factory=set)
-    mark_processed: Callable[[Iterable[str]], None] = lambda message_ids: None
-
-
-def build_gmail_job_tools(already_processed_ids: set[str] | None = None) -> GmailJobTools:
-    """LLM-callable Gmail search tool for ad hoc, judgment-based use (e.g. the Research Agent).
-
-    Built instead of using langchain_google_community's GmailSearch/
-    GmailGetMessage tools because those only read the text/plain part of a
-    message and strip all HTML (including href attributes) from whatever
-    they do read -- which silently loses every link in HTML-only marketing
-    emails (e.g. LinkedIn Job Alerts), the exact emails this is for.
-
-    For the Email Job Ingest Agent's exhaustive, repeatable full-inbox
-    scan, use search_job_postings instead -- it runs a fixed query list to
-    exhaustion and classifies links deterministically rather than leaving
-    query choice and "is this a job link" to an LLM's judgment each run.
-
-    already_processed_ids, if given, is a set of Gmail message ids to skip
-    even if they come back from a search (defence in depth alongside the
-    label-based exclusion baked into every query below -- covers messages
-    seen before the label existed, or a label that failed to apply).
-    """
-    client = _GmailClient(_credentials_to_info(build_gmail_credentials()))
-    seen_message_ids: set[str] = set()
-    skip_ids = already_processed_ids or set()
-
-    @tool
-    def search_job_emails(query: str, max_results: int = 15) -> list[dict]:
-        """Search Gmail and return matching emails with their metadata and every hyperlink found in the email body.
-
-        The input must be a valid Gmail search query (e.g. 'from:linkedin.com subject:"job alert"').
-        Each result has: id, threadId, subject, sender, date, snippet, and
-        links (a list of {text, url} pairs taken from the email's HTML body).
-        Use the links to find actual job posting URLs -- they are not
-        visible in the snippet or subject alone. Emails already processed
-        in a previous run are excluded automatically; you don't need to
-        filter for that yourself. Only returns the first page of results.
-        """
-        full_query = f"{query} -label:{PROCESSED_LABEL_NAME}"
-        response = client.list_message_ids_page(full_query, max_results=max_results)
-        results = []
-        for message in response.get("messages", []):
-            message_id = message["id"]
-            if message_id in skip_ids:
-                continue
-            try:
-                full = client.get_full_message(message_id)
-            except Exception as exc:
-                logger.warning("Giving up on message %s after retries: %s", message_id, exc)
-                continue
-            seen_message_ids.add(message_id)
-            headers = {
-                h["name"].lower(): h["value"]
-                for h in full.get("payload", {}).get("headers", [])
-            }
-            mime_type, body = _find_body(full.get("payload", {}))
-            links = _extract_links(body) if mime_type == "text/html" else []
-            results.append(
-                {
-                    "id": full["id"],
-                    "threadId": full.get("threadId"),
-                    "subject": headers.get("subject", ""),
-                    "sender": headers.get("from", ""),
-                    "date": headers.get("date", ""),
-                    "snippet": full.get("snippet", ""),
-                    "links": links,
-                }
-            )
-        return results
-
-    return GmailJobTools(tools=[search_job_emails], seen_message_ids=seen_message_ids, mark_processed=client.mark_processed)
-
-
-@dataclass
-class GmailSearchResult:
-    # One entry per genuine job posting link found (is_job_posting_link),
-    # not one per email -- a digest email with several real job links
-    # contributes several entries. Each has message_id, subject, sender,
-    # date, snippet, link_text, link_url.
+class GmailQueryBatch:
+    # One entry per genuine job posting link found (is_job_posting_link) in
+    # messages matched by this one query, not one per email -- a digest
+    # email with several real job links contributes several entries. Each
+    # has message_id, subject, sender, date, snippet, link_text, link_url.
+    query_index: int
+    total_queries: int
+    query: str
     candidates: list[dict]
     seen_message_ids: set[str] = field(default_factory=set)
-    mark_processed: Callable[[Iterable[str]], None] = lambda message_ids: None
 
 
-def search_job_postings(
+def iter_job_posting_batches(
+    client: "_GmailClient",
     queries: list[str] = DEFAULT_SEARCH_QUERIES,
     already_processed_ids: set[str] | None = None,
     page_limit: int = 20,
     force_reprocess: bool = False,
-) -> GmailSearchResult:
-    """Deterministically scan the whole inbox for genuine job posting links.
+    on_progress: Callable[[str], None] | None = None,
+) -> Iterable[GmailQueryBatch]:
+    """Deterministically scan the whole inbox for genuine job posting links,
+    yielding one batch per query as soon as it's done rather than
+    collecting every query's results before returning anything.
+
+    This lets a caller (see agents/email_job_agent.py) persist each query's
+    hits -- and update agent_runs.progress -- right away: a crash or
+    exhausted retry partway through only loses the in-flight query's batch,
+    not every earlier query's results too. The caller owns `client` (built
+    via build_gmail_credentials + _GmailClient) so it can call
+    client.mark_processed itself once a batch is safely committed.
 
     The Email Job Ingest Agent's dedicated full-inbox scan: a fixed query
     list run to exhaustion (every page, not just the first), with links
@@ -488,56 +430,80 @@ def search_job_postings(
     already_processed_ids too -- e.g. to re-validate messages an earlier,
     less reliable version of this pipeline already labeled. It queries by
     the processed label itself (`label:<PROCESSED_LABEL_NAME>`) rather than
-    re-running `queries`: those are deliberately `in:inbox`-scoped (see
-    DEFAULT_SEARCH_QUERIES), and most labeled mail gets archived out of the
-    inbox long before a reprocess run -- re-running the normal queries here
-    would silently skip all of it. Not for routine runs: it defeats the
-    dedup this module exists to provide, re-doing (and re-billing the LLM
-    extraction step for) work already done.
+    re-running `queries` scoped to in:inbox (see below): most labeled mail
+    gets archived out of the inbox long before a reprocess run -- re-running
+    the normal, inbox-scoped queries here would silently skip all of it.
+    Not for routine runs: it defeats the dedup this module exists to
+    provide, re-doing (and re-billing the LLM extraction step for) work
+    already done.
+
+    Every query in `queries` is run scoped to in:inbox regardless of its own
+    text -- see the comment on DEFAULT_SEARCH_QUERIES for why that matters.
+    This applies even to keywords typed by a user or generated by the
+    Candidate Analysis Agent (via the Add Jobs page), since neither is
+    guaranteed to think to scope itself and the consequence of not scoping
+    is a full-mailbox scan, not just a worse result.
     """
-    client = _GmailClient(_credentials_to_info(build_gmail_credentials()))
     skip_ids = set() if force_reprocess else (already_processed_ids or set())
 
     if force_reprocess:
         search_queries = [f"label:{PROCESSED_LABEL_NAME}"]
     else:
-        search_queries = [f"{query} -label:{PROCESSED_LABEL_NAME}" for query in queries]
+        search_queries = [f"{query} in:inbox -label:{PROCESSED_LABEL_NAME}" for query in queries]
 
-    message_ids: list[str] = []
-    seen_in_search: set[str] = set()
-    for full_query in search_queries:
-        for message_id in client.list_all_message_ids(full_query, page_limit=page_limit):
-            if message_id not in seen_in_search:
-                seen_in_search.add(message_id)
-                message_ids.append(message_id)
+    total = len(search_queries)
+    # A message matched by more than one of this run's queries is only
+    # fetched/classified once -- but still belongs to whichever query's
+    # batch found it first, since batches are what gets committed.
+    seen_across_queries: set[str] = set()
 
-    seen_message_ids: set[str] = set()
-    candidates: list[dict] = []
-    for message_id in message_ids:
-        if message_id in skip_ids:
-            continue
-        try:
-            full = client.get_full_message(message_id)
-        except Exception as exc:
-            logger.warning("Giving up on message %s after retries: %s", message_id, exc)
-            continue
-        seen_message_ids.add(message_id)
-        headers = {h["name"].lower(): h["value"] for h in full.get("payload", {}).get("headers", [])}
-        mime_type, body = _find_body(full.get("payload", {}))
-        links = _extract_links(body) if mime_type == "text/html" else []
-        for link in links:
-            if not is_job_posting_link(link["url"]):
+    for q_index, full_query in enumerate(search_queries, start=1):
+        if on_progress:
+            on_progress(f"Searching Gmail (query {q_index} of {total})...")
+
+        message_ids = [
+            mid
+            for mid in client.list_all_message_ids(full_query, page_limit=page_limit)
+            if mid not in seen_across_queries
+        ]
+        seen_across_queries.update(message_ids)
+
+        seen_message_ids: set[str] = set()
+        candidates: list[dict] = []
+        total_ids = len(message_ids)
+        for i, message_id in enumerate(message_ids, start=1):
+            if message_id in skip_ids:
                 continue
-            candidates.append(
-                {
-                    "message_id": message_id,
-                    "subject": headers.get("subject", ""),
-                    "sender": headers.get("from", ""),
-                    "date": headers.get("date", ""),
-                    "snippet": full.get("snippet", ""),
-                    "link_text": link["text"],
-                    "link_url": link["url"],
-                }
-            )
+            if on_progress and total_ids and (i == 1 or i % 5 == 0 or i == total_ids):
+                on_progress(f"Query {q_index} of {total}: fetched {i} of {total_ids} email(s)...")
+            try:
+                full = client.get_full_message(message_id)
+            except Exception as exc:
+                logger.warning("Giving up on message %s after retries: %s", message_id, exc)
+                continue
+            seen_message_ids.add(message_id)
+            headers = {h["name"].lower(): h["value"] for h in full.get("payload", {}).get("headers", [])}
+            mime_type, body = _find_body(full.get("payload", {}))
+            links = _extract_links(body) if mime_type == "text/html" else []
+            for link in links:
+                if not is_job_posting_link(link["url"]):
+                    continue
+                candidates.append(
+                    {
+                        "message_id": message_id,
+                        "subject": headers.get("subject", ""),
+                        "sender": headers.get("from", ""),
+                        "date": headers.get("date", ""),
+                        "snippet": full.get("snippet", ""),
+                        "link_text": link["text"],
+                        "link_url": link["url"],
+                    }
+                )
 
-    return GmailSearchResult(candidates=candidates, seen_message_ids=seen_message_ids, mark_processed=client.mark_processed)
+        yield GmailQueryBatch(
+            query_index=q_index,
+            total_queries=total,
+            query=full_query,
+            candidates=candidates,
+            seen_message_ids=seen_message_ids,
+        )

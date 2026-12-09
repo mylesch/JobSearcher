@@ -25,13 +25,13 @@ Each page gets a subsection with:
 graph TD
     JobList["Job List (home)"]
     JobDetail["Job Detail"]
-    AddJob["Add Jobs"]
+    AddJob["Add Jobs (Manual URL / Check Emails / Search the Web tabs)"]
     Candidate["Candidate Profile"]
 
     JobList -->|click a row| JobDetail
     JobDetail -->|back| JobList
     JobList -->|"Add jobs"| AddJob
-    AddJob -->|save / run complete| JobList
+    AddJob -->|"view in full list"| JobList
     JobList -->|nav| Candidate
     Candidate -->|nav| JobList
 ```
@@ -86,38 +86,70 @@ requirements, `role_class`, `match_score`, `match_rationale`, link to
 **Purpose:** use case "User adds jobs to the system" (manual URL), plus
 use case "Agents search for available jobs" — this is also where the
 Research Agent and Email Job Ingest Agent are triggered from the UI.
-Three independent actions on one page:
+**Three tabs**, one per action, each independent:
 
-1. **Add Job URL** — single-URL manual add.
-2. **Check Emails** — runs the Email Job Ingest Agent's deterministic
-   Gmail search.
+1. **Manual URL** — single-URL manual add.
+2. **Check Emails** — runs the Email Job Ingest Agent's Gmail search.
 3. **Search the Web** — runs the Research Agent's web search.
 
-**Data shown:** for **Check Emails** and **Search the Web**, the latest
-`agent_runs` row for that `(user, run_type)` — status (running / done /
-failed) + `result_summary` (e.g. "N new jobs found") — no history beyond
-the latest run. Backed by the database, not local React state, so it's
-still correct if the user navigates away to Job List and back, or
-reloads the page.
+All three tabs share the same output shape: once an action finishes, its
+results are shown as a **job-list view** — same row rendering and
+per-row status/feedback controls as Job List — scoped to just the jobs
+that action touched, not the full list and not a bare "saved"/"done"
+message.
+
+**Data shown:**
+- **Check Emails** / **Search the Web** tabs: the latest `agent_runs` row
+  for that `(user, run_type)` — status (running / done / failed), and
+  once `done`, a job-list view scoped to jobs with a `job_sightings` row
+  tagged with that run's `agent_run_id` (includes jobs that already
+  existed and were just re-sighted by this run, not only brand-new ones).
+  Backed by the database, not local React state, so it's still correct
+  after navigating away to Job List and back, or reloading. The keyword
+  boxes themselves (below) are **not** persisted — they reset to the
+  latest suggestion on reload unless a search has already been submitted.
+- **Manual URL** tab: no `agent_runs` row (it's synchronous) — the
+  created/updated job comes back directly in the request response.
 
 **Actions / inputs:**
-- **Add Job URL:** a URL field + Submit. Runs **synchronously** — the
+- **Manual URL:** a URL field + Submit. Runs **synchronously** — the
   same extraction/analysis pipeline used on web/email hits (Job Matcher
   + Job Analysis Agent) runs on this one URL before the request returns,
   so title, company, location, overview, and `match_score` come back
   populated, not typed by hand. Creates a `jobs` row with
-  `discovered_via = manual`. On success, show the result inline (or jump
-  to Job Detail) rather than a bare "saved" message.
-- **Check Emails:** a single button. Triggers the Email Job Ingest Agent
-  against Gmail (`discovered_via = email`), runs in the **background** as
-  an `agent_runs(run_type = 'email_check')` row; the page polls and shows
-  running/done/failed + summary. Button is disabled while a run of this
-  type is already in flight (enforced at the DB level by `agent_runs`'
-  partial unique index, so this also protects against e.g. a second
-  browser tab).
-- **Search the Web:** a single button, same background/poll/status/
-  disabled-while-running behavior, `run_type = 'web_search'`,
-  `discovered_via = web_search`.
+  `discovered_via = manual`. On success, show the result as a one-row
+  job-list view (click through to Job Detail as normal), not a bare
+  "saved" message.
+- **Check Emails** and **Search the Web** both follow the same pattern,
+  but with **independent, differently-worded keyword sets** — the
+  Candidate Analysis Agent's **search keyword recommendations** are two
+  separate lists (one phrased for a Gmail search, one for a web search),
+  not one shared list reused on both tabs:
+  - **Keyword boxes:** labelled "Search keyword recommendations" (not
+    "job recommendations" — the agent isn't recommending jobs here, just
+    search terms). On opening the tab, pre-filled with the latest
+    `keyword_recommendations`' keywords for that tab's channel
+    (`recommendation_keywords` rows where `channel = 'email'` or
+    `'web_search'` respectively), one editable text box per keyword. Each
+    box has a delete ("x") control; a "+ Add search" button appends a
+    new empty box for the user's own search term. Editing/adding/deleting
+    boxes is local to the browser until Search is clicked — nothing is
+    saved to the database until then, so navigating away before clicking
+    Search loses those edits (the tab just re-seeds from the latest
+    suggestion next time it's opened).
+  - **Search button:** disabled when there are no non-empty boxes, or
+    when a run of this tab's `run_type` is already in flight (enforced at
+    the DB level by `agent_runs`' partial unique index, so this also
+    protects against e.g. a second browser tab). On click, submits the
+    current box contents verbatim as this run's search terms
+    (`agent_runs.keywords`): one Gmail search per box for Check Emails
+    (`discovered_via = email`), one web search per box for Search the Web
+    (`discovered_via = web_search`). Neither agent decides its own search
+    terms any more — it runs exactly what's in the approved boxes.
+  - **Status:** same running/done/failed pattern as before, polled from
+    the latest `agent_runs` row for that `run_type`.
+  - **Results:** once `done`, the scoped job-list view described above
+    (not just `result_summary` text).
 
 Reachable from Job List via an "Add jobs" link/button (see site map) —
 the two background triggers aren't duplicated on Job List itself.
@@ -129,8 +161,14 @@ free-text instructions to the analysis agent. **First page being built.**
 
 **Data shown:** list of uploaded `candidate_documents` (type, title,
 filename, uploaded date) each with a download link; the user's
-`analysis_instructions`; the latest `candidate_recommendations` (target
-roles, location, notes).
+`location`, `employment_types`, and `analysis_instructions`; the latest
+**search keyword recommendations** (`keyword_recommendations.notes`,
+plus its two `recommendation_keywords` lists — one labelled "Email
+search keywords", one "Web search keywords"), shown **read-only** here
+for reference — they're edited on the Add Jobs page before running a
+search. Labelled as search keyword recommendations, not job
+recommendations, since the agent isn't recommending specific jobs — only
+the terms to search for.
 
 **Actions / inputs:**
 - Upload control per doc type (CV / LinkedIn / Other). On upload: the
@@ -138,12 +176,25 @@ roles, location, notes).
   plain text is extracted from it into `content` for the agent to read —
   both happen from a single upload action, not two separate steps.
 - Download link per document, serving the stored `file_data` back as-is.
-- Free-text box for `users.analysis_instructions`, saved directly (no
-  agent run needed to persist it — it's just read by the Candidate
-  Analysis Agent next time it runs).
-- "Regenerate recommendation" button (re-runs the Candidate Analysis
-  Agent) — same background/poll/status/disabled-while-running pattern as
-  Add Jobs' two triggers, `agent_runs(run_type = 'candidate_analysis')`.
+- Structured inputs to the Candidate Analysis Agent, saved together (one
+  Save button, no agent run needed to persist them — they're just read by
+  the agent next time it runs): a `location` text field, an
+  `employment_types` multi-select (remote / hybrid / on-site), and a
+  free-text `analysis_instructions` box. Location and employment type are
+  baked into the agent's generated keyword phrasing itself (e.g.
+  "Solution Architect Oxford UK remote hybrid") rather than applied as a
+  separate filter anywhere downstream — neither the Research Agent nor
+  the Email Job Ingest Agent does any filtering beyond running each
+  approved keyword verbatim.
+- "Regenerate search keyword recommendations" button (re-runs the
+  Candidate Analysis Agent) — same background/poll/status/
+  disabled-while-running pattern as Add Jobs' two triggers,
+  `agent_runs(run_type = 'candidate_analysis')`. Replaces both keyword
+  lists outright: it inserts a new `keyword_recommendations` row (with
+  fresh `recommendation_keywords` for both channels), and everywhere that
+  reads "the latest" recommendation — this page and both Add Jobs tabs —
+  switches to it. The superseded row/keywords aren't deleted, just no
+  longer the one anything reads.
 
 ## Out of scope for this doc
 

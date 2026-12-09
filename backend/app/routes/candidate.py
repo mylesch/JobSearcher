@@ -9,16 +9,23 @@ from db.repository import (
     get_latest_recommendation,
     insert_candidate_document,
     list_candidate_documents,
-    update_analysis_instructions,
+    update_candidate_preferences,
 )
 
 from ..text_extraction import UnsupportedDocumentType, extract_text
 
 router = APIRouter(prefix="/api", tags=["candidate"])
 
+# Structured inputs to the Candidate Analysis Agent -- location and
+# employment_types get baked into its generated keyword phrasing, see
+# agents/candidate_analysis_agent.py.
+_EMPLOYMENT_TYPES = {"remote", "hybrid", "onsite"}
 
-class InstructionsBody(BaseModel):
-    instructions: str
+
+class PreferencesBody(BaseModel):
+    instructions: str | None = None
+    location: str | None = None
+    employment_types: list[str] = []
 
 
 def _require_current_user(conn) -> dict:
@@ -37,11 +44,21 @@ def get_candidate_profile() -> dict:
     return {"user": user, "documents": documents, "recommendation": recommendation}
 
 
-@router.put("/candidate-profile/instructions")
-def put_instructions(body: InstructionsBody) -> dict:
+@router.put("/candidate-profile/preferences")
+def put_preferences(body: PreferencesBody) -> dict:
+    invalid = set(body.employment_types) - _EMPLOYMENT_TYPES
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"Invalid employment type(s): {sorted(invalid)}")
+
     with get_connection() as conn:
         user = _require_current_user(conn)
-        update_analysis_instructions(conn, user_id=user["id"], instructions=body.instructions)
+        update_candidate_preferences(
+            conn,
+            user_id=user["id"],
+            instructions=body.instructions,
+            location=body.location,
+            employment_types=body.employment_types,
+        )
         conn.commit()
     return {"status": "ok"}
 

@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { API_URL, getJson, postForm, putJson } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { API_URL, getJson, postForm, postJson, putJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
@@ -27,6 +28,12 @@ const DOC_TYPES = [
   { value: "other", label: "Other" },
 ];
 
+const EMPLOYMENT_TYPES = [
+  { value: "remote", label: "Remote" },
+  { value: "hybrid", label: "Hybrid" },
+  { value: "onsite", label: "On-site" },
+];
+
 export default function CandidateProfilePage() {
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState(null);
@@ -38,21 +45,73 @@ export default function CandidateProfilePage() {
   const [fileInputKey, setFileInputKey] = useState(0);
 
   const [instructions, setInstructions] = useState("");
-  const [savingInstructions, setSavingInstructions] = useState(false);
+  const [location, setLocation] = useState("");
+  const [employmentTypes, setEmploymentTypes] = useState([]);
+  const [savingPreferences, setSavingPreferences] = useState(false);
+
+  const [analysisRun, setAnalysisRun] = useState({ status: "idle" });
+  const analysisPollRef = useRef(null);
 
   function loadProfile() {
     return getJson("/api/candidate-profile")
       .then((data) => {
         setProfile(data);
         setInstructions(data.user.analysis_instructions ?? "");
+        setLocation(data.user.location ?? "");
+        setEmploymentTypes(data.user.employment_types ?? []);
         setError(null);
       })
       .catch((err) => setError(err.message));
   }
 
+  function loadAnalysisRun() {
+    return getJson("/api/agent-runs/candidate_analysis").then((data) => {
+      setAnalysisRun(data);
+      return data;
+    });
+  }
+
   useEffect(() => {
     loadProfile();
+    loadAnalysisRun();
+    return () => clearInterval(analysisPollRef.current);
   }, []);
+
+  useEffect(() => {
+    if (analysisRun.status === "running" && !analysisPollRef.current) {
+      analysisPollRef.current = setInterval(() => {
+        loadAnalysisRun().then((r) => {
+          if (r.status !== "running") {
+            clearInterval(analysisPollRef.current);
+            analysisPollRef.current = null;
+            if (r.status === "done") loadProfile();
+          }
+        });
+      }, 2000);
+    }
+    return () => {
+      if (analysisRun.status !== "running" && analysisPollRef.current) {
+        clearInterval(analysisPollRef.current);
+        analysisPollRef.current = null;
+      }
+    };
+  }, [analysisRun.status]);
+
+  function toggleEmploymentType(value) {
+    setEmploymentTypes((prev) =>
+      prev.includes(value) ? prev.filter((t) => t !== value) : [...prev, value]
+    );
+  }
+
+  async function handleRegenerateRecommendation() {
+    setError(null);
+    try {
+      const started = await postJson("/api/agent-runs/candidate_analysis", {});
+      setAnalysisRun(started);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
 
   async function handleUpload(e) {
     e.preventDefault();
@@ -76,15 +135,19 @@ export default function CandidateProfilePage() {
     }
   }
 
-  async function handleSaveInstructions() {
-    setSavingInstructions(true);
+  async function handleSavePreferences() {
+    setSavingPreferences(true);
     setError(null);
     try {
-      await putJson("/api/candidate-profile/instructions", { instructions });
+      await putJson("/api/candidate-profile/preferences", {
+        instructions,
+        location,
+        employment_types: employmentTypes,
+      });
     } catch (err) {
       setError(err.message);
     } finally {
-      setSavingInstructions(false);
+      setSavingPreferences(false);
     }
   }
 
@@ -189,17 +252,49 @@ export default function CandidateProfilePage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Instructions for the Candidate Analysis Agent</CardTitle>
+            <CardTitle>Preferences for the Candidate Analysis Agent</CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <Textarea
-              rows={5}
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-            />
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium text-muted-foreground">Location</label>
+              <Input
+                type="text"
+                placeholder="e.g. Oxford, UK"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                className="max-w-xs"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium text-muted-foreground">Employment type</label>
+              <div className="flex flex-wrap gap-3">
+                {EMPLOYMENT_TYPES.map((t) => (
+                  <label key={t.value} className="flex items-center gap-1.5 text-sm">
+                    <Checkbox
+                      checked={employmentTypes.includes(t.value)}
+                      onCheckedChange={() => toggleEmploymentType(t.value)}
+                    />
+                    {t.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-medium text-muted-foreground">
+                Free-text instructions
+              </label>
+              <Textarea
+                rows={5}
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+              />
+            </div>
+
             <div>
-              <Button onClick={handleSaveInstructions} disabled={savingInstructions}>
-                {savingInstructions ? "Saving..." : "Save"}
+              <Button onClick={handleSavePreferences} disabled={savingPreferences}>
+                {savingPreferences ? "Saving..." : "Save"}
               </Button>
             </div>
           </CardContent>
@@ -207,23 +302,53 @@ export default function CandidateProfilePage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Latest Recommendation</CardTitle>
+            <CardTitle>Search Keyword Recommendations</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {recommendation ? (
-              <ul className="space-y-1 text-sm">
-                <li>Target roles: {recommendation.target_roles}</li>
-                <li>Location: {recommendation.location ?? "-"}</li>
-                <li>Notes: {recommendation.notes ?? "-"}</li>
-                <li>Generated: {new Date(recommendation.generated_at).toLocaleString()}</li>
-              </ul>
+              <div className="space-y-3 text-sm">
+                <div>
+                  <p className="font-medium text-muted-foreground">Email search keywords</p>
+                  {recommendation.keywords.email.length > 0 ? (
+                    <ul className="list-inside list-disc">
+                      {recommendation.keywords.email.map((kw, i) => (
+                        <li key={i}>{kw}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">None suggested.</p>
+                  )}
+                </div>
+                <div>
+                  <p className="font-medium text-muted-foreground">Web search keywords</p>
+                  {recommendation.keywords.web_search.length > 0 ? (
+                    <ul className="list-inside list-disc">
+                      {recommendation.keywords.web_search.map((kw, i) => (
+                        <li key={i}>{kw}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">None suggested.</p>
+                  )}
+                </div>
+                <p>Notes: {recommendation.notes ?? "-"}</p>
+                <p>Generated: {new Date(recommendation.generated_at).toLocaleString()}</p>
+                <p className="text-xs text-muted-foreground">
+                  Edited on the Add Jobs page before running a search, not here.
+                </p>
+              </div>
             ) : (
               <p className="text-sm text-muted-foreground">No recommendation yet.</p>
             )}
-            <div>
-              <Button disabled title="Candidate Analysis Agent isn't implemented yet">
-                Regenerate recommendation
+            <div className="flex items-center gap-3">
+              <Button onClick={handleRegenerateRecommendation} disabled={analysisRun.status === "running"}>
+                {analysisRun.status === "running" ? "Regenerating..." : "Regenerate search keyword recommendations"}
               </Button>
+              {analysisRun.status === "failed" && (
+                <span className="text-sm text-destructive">
+                  Failed: {analysisRun.result_summary?.error ?? "unknown error"}
+                </span>
+              )}
             </div>
           </CardContent>
         </Card>

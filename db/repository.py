@@ -143,12 +143,27 @@ def record_processed_emails(conn: psycopg.Connection, message_ids: Iterable[str]
         )
 
 
+def _parse_enum_array(value) -> list[str]:
+    """psycopg doesn't know how to decode a custom enum[] type's wire format, so a column of
+    this type comes back as the raw Postgres array literal (e.g. "{remote,hybrid}"), not a
+    Python list -- parse it by hand. Safe for this app's enum arrays specifically, since their
+    values are plain words with no commas/braces/quoting to worry about."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return list(value)
+    text = value.strip()
+    if text in ("{}", ""):
+        return []
+    return text.strip("{}").split(",")
+
+
 def get_current_user(conn: psycopg.Connection) -> dict | None:
     """The single seeded user (see db/init/02_seed.sql) -- no auth/multi-user yet."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, email, display_name, analysis_instructions
+            SELECT id, email, display_name, analysis_instructions, location, employment_types
             FROM users
             ORDER BY created_at
             LIMIT 1
@@ -162,15 +177,47 @@ def get_current_user(conn: psycopg.Connection) -> dict | None:
             "email": row[1],
             "display_name": row[2],
             "analysis_instructions": row[3],
+            "location": row[4],
+            "employment_types": _parse_enum_array(row[5]),
         }
 
 
-def update_analysis_instructions(conn: psycopg.Connection, *, user_id: str, instructions: str) -> None:
+def update_candidate_preferences(
+    conn: psycopg.Connection,
+    *,
+    user_id: str,
+    instructions: str,
+    location: str | None,
+    employment_types: list[str],
+) -> None:
+    """Structured inputs to the Candidate Analysis Agent (location, employment_types) plus the
+    free-text analysis_instructions -- all edited together on the Candidate Profile page."""
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE users SET analysis_instructions = %s WHERE id = %s",
-            (instructions, user_id),
+            """
+            UPDATE users
+            SET analysis_instructions = %s, location = %s, employment_types = %s::employment_type[]
+            WHERE id = %s
+            """,
+            (instructions, location, employment_types, user_id),
         )
+
+
+def get_candidate_documents_content(conn: psycopg.Connection, *, user_id: str) -> list[dict]:
+    """Full document content for the Candidate Analysis Agent -- unlike
+    list_candidate_documents (the Candidate Profile page's metadata-only listing), this
+    includes the extracted text the agent actually reads."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT doc_type, title, content
+            FROM candidate_documents
+            WHERE user_id = %s
+            ORDER BY uploaded_at DESC
+            """,
+            (user_id,),
+        )
+        return [{"doc_type": row[0], "title": row[1], "content": row[2]} for row in cur.fetchall()]
 
 
 def list_candidate_documents(conn: psycopg.Connection, *, user_id: str) -> list[dict]:
@@ -240,12 +287,13 @@ def get_candidate_document_file(conn: psycopg.Connection, *, document_id: str) -
 
 
 def get_latest_recommendation(conn: psycopg.Connection, *, user_id: str) -> dict | None:
+    """Latest search keyword recommendation -- not a job recommendation, see
+    docs/database-schema.md -- with its keywords split by channel."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT target_roles, location, radius_miles, include_remote, include_hybrid,
-                   notes, generated_at
-            FROM candidate_recommendations
+            SELECT id, notes, generated_at
+            FROM keyword_recommendations
             WHERE user_id = %s
             ORDER BY generated_at DESC
             LIMIT 1
@@ -255,15 +303,61 @@ def get_latest_recommendation(conn: psycopg.Connection, *, user_id: str) -> dict
         row = cur.fetchone()
         if row is None:
             return None
+        recommendation_id, notes, generated_at = row
+
+        cur.execute(
+            """
+            SELECT channel, keyword
+            FROM recommendation_keywords
+            WHERE recommendation_id = %s
+            ORDER BY created_at
+            """,
+            (recommendation_id,),
+        )
+        keywords: dict[str, list[str]] = {"email": [], "web_search": []}
+        for channel, keyword in cur.fetchall():
+            keywords[channel].append(keyword)
+
         return {
-            "target_roles": row[0],
-            "location": row[1],
-            "radius_miles": row[2],
-            "include_remote": row[3],
-            "include_hybrid": row[4],
-            "notes": row[5],
-            "generated_at": row[6].isoformat(),
+            "id": str(recommendation_id),
+            "notes": notes,
+            "generated_at": generated_at.isoformat(),
+            "keywords": keywords,
         }
+
+
+def save_keyword_recommendation(
+    conn: psycopg.Connection,
+    *,
+    user_id: str,
+    notes: str | None,
+    keywords: dict[str, list[str]],
+) -> str:
+    """Insert a new search keyword recommendation, replacing the previous one
+    for every reader of "the latest" (the previous row/keywords aren't
+    deleted, just no longer latest). `keywords` maps channel ("email" /
+    "web_search") to its list of suggested keywords."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO keyword_recommendations (user_id, notes) VALUES (%s, %s) RETURNING id",
+            (user_id, notes),
+        )
+        recommendation_id = cur.fetchone()[0]
+
+        rows = [
+            (recommendation_id, channel, keyword)
+            for channel, channel_keywords in keywords.items()
+            for keyword in channel_keywords
+        ]
+        if rows:
+            cur.executemany(
+                """
+                INSERT INTO recommendation_keywords (recommendation_id, channel, keyword)
+                VALUES (%s, %s, %s)
+                """,
+                rows,
+            )
+    return str(recommendation_id)
 
 
 def list_jobs(
@@ -447,7 +541,7 @@ def get_latest_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: st
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, status, result_summary, started_at, finished_at
+            SELECT id, status, result_summary, progress, started_at, finished_at
             FROM agent_runs
             WHERE user_id = %s AND run_type = %s
             ORDER BY started_at DESC
@@ -462,17 +556,30 @@ def get_latest_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: st
             "id": str(row[0]),
             "status": row[1],
             "result_summary": row[2],
-            "started_at": row[3].isoformat(),
-            "finished_at": row[4].isoformat() if row[4] else None,
+            "progress": row[3],
+            "started_at": row[4].isoformat(),
+            "finished_at": row[5].isoformat() if row[5] else None,
         }
 
 
-def start_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: str) -> str:
-    """Raises psycopg.errors.UniqueViolation if one of this type is already running."""
+def start_agent_run(
+    conn: psycopg.Connection,
+    *,
+    user_id: str,
+    run_type: str,
+    keywords: list[str] | None = None,
+) -> str:
+    """Raises psycopg.errors.UniqueViolation if one of this type is already running.
+    `keywords` is the approved keyword-box contents this run searches with,
+    verbatim -- not applicable (left None) for run_type='candidate_analysis'."""
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO agent_runs (user_id, run_type) VALUES (%s, %s) RETURNING id",
-            (user_id, run_type),
+            """
+            INSERT INTO agent_runs (user_id, run_type, keywords)
+            VALUES (%s, %s, %s)
+            RETURNING id
+            """,
+            (user_id, run_type, Json(keywords) if keywords is not None else None),
         )
         return str(cur.fetchone()[0])
 
@@ -489,6 +596,14 @@ def finish_agent_run(conn: psycopg.Connection, *, run_id: str, status: str, resu
         )
 
 
+def update_agent_run_progress(conn: psycopg.Connection, *, run_id: str, progress: str) -> None:
+    """Called repeatedly over the life of a run (one commit per call, from a
+    short-lived connection -- see backend/app/routes/agent_runs.py), so the
+    Add Jobs page's poll sees live status instead of just "running"."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE agent_runs SET progress = %s WHERE id = %s", (progress, run_id))
+
+
 def record_sighting(
     conn: psycopg.Connection,
     *,
@@ -497,12 +612,46 @@ def record_sighting(
     source_ref: str | None,
     raw_payload: dict,
     source_dated_at: datetime | None = None,
+    agent_run_id: str | None = None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO job_sightings (job_id, channel, source_ref, raw_payload, source_dated_at)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO job_sightings (job_id, agent_run_id, channel, source_ref, raw_payload, source_dated_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (job_id, channel, source_ref, Json(raw_payload), source_dated_at),
+            (job_id, agent_run_id, channel, source_ref, Json(raw_payload), source_dated_at),
         )
+
+
+def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> list[dict]:
+    """Add Jobs results view for a Check Emails / Search the Web run: just the
+    jobs this run touched (new or re-sighted), not the full Job List."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, title, company, location, match_score, status,
+                   discovered_via, first_seen_at
+            FROM jobs
+            WHERE EXISTS (
+                SELECT 1 FROM job_sightings
+                WHERE job_sightings.job_id = jobs.id
+                  AND job_sightings.agent_run_id = %s
+            )
+            ORDER BY first_seen_at DESC
+            """,
+            (agent_run_id,),
+        )
+        return [
+            {
+                "id": str(row[0]),
+                "title": row[1],
+                "company": row[2],
+                "location": row[3],
+                "match_score": float(row[4]) if row[4] is not None else None,
+                "status": row[5],
+                "discovered_via": row[6],
+                "first_seen_at": row[7].isoformat(),
+            }
+            for row in cur.fetchall()
+        ]
