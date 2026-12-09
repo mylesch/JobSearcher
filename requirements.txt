@@ -1,4 +1,6 @@
 beautifulsoup4
+fastapi
+uvicorn[standard]
 langchain
 langchain-anthropic
 langchain-tavily

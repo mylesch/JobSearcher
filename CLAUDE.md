@@ -45,3 +45,4 @@ See [docs/database-schema.md](docs/database-schema.md) for the full design.
 - Postgresql for the database. Provisioned through docker, managed by docker desktop
 - The agents will access the database through MCP
 - LangFuse for the observability. Provisioned through docker, managed by docker desktop
+- UI architecture — FastAPI + React/Vite containers added to the stack; API wraps agents/db directly for testability
