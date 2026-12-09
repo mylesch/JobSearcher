@@ -17,13 +17,13 @@ Create a `.env` file in the project root with the API keys the agents need
 
 ### Gmail inbox search
 
-The Research Agent can search the user's Gmail inbox for recruiter emails
-and job alerts, alongside its web search, using an agentic tool that lets
-the model decide what to search for. The Email Job Ingest Agent does not
-use that tool -- it searches deterministically instead (see below). Access
-uses the `gmail.modify` scope, not
-`gmail.readonly` -- not to change email content, but because the Email Job
-Ingest Agent labels every email it examines (`JobSearcher-Processed`) so
+Gmail access is used only by the **Email Job Ingest Agent** ("Check
+Emails" in the UI) -- the Research Agent ("Search the Web") is web search
+only and never touches Gmail. The Email Job Ingest Agent doesn't use an
+agentic tool that lets a model decide what to search for; it searches
+deterministically instead (see below). Access uses the `gmail.modify`
+scope, not `gmail.readonly` -- not to change email content, but because
+the agent labels every email it examines (`JobSearcher-Processed`) so
 later runs never re-fetch or re-analyze the same inbox history. This needs
 a Google Cloud OAuth client:
 
@@ -54,9 +54,6 @@ If you have a `token.json` from before this scope changed from
 screen reissues it with the new scope — a cached read-only token won't be
 able to apply the label and the agent will fail with an insufficient-scope
 error.
-
-To run without Gmail access (e.g. no OAuth client set up yet), pass
-`include_gmail=False` to `run_research_agent`/`build_research_agent`.
 
 ## Database
 
@@ -100,7 +97,37 @@ too, no extra setup needed.
 To connect with a SQL client (e.g. `psql`, DBeaver, TablePlus) from the host:
 `localhost:5433`, database/user/password as set in `.env`.
 
-## Running the agents
+## Running the app
+
+`docker compose up -d` (same command as above) starts all three services
+in [`docker-compose.yml`](docker-compose.yml): `postgres`, a FastAPI
+`backend` (wraps the agents/db for the UI, see
+[docs/ui-design.md](docs/ui-design.md)), and a Vite/React `frontend`.
+
+- UI: http://localhost:5173
+- API: http://localhost:8000
+
+The `backend` container bind-mounts `credentials.json` (read-only) and
+`token.json` from the project root, so Gmail-backed features ("Check
+Emails") work the same way inside the container as they do run locally --
+see [Gmail inbox search](#gmail-inbox-search) above for how to obtain
+those files. It also reads `.env` (`env_file: .env`) for the Anthropic/
+Tavily/LangFuse API keys the agents need and `POSTGRES_PASSWORD`.
+
+Both `backend` and `frontend` bind-mount their source directories, so
+edits on the host take effect without rebuilding the image (`backend` runs
+`uvicorn --reload`; `frontend` runs the Vite dev server). A rebuild
+(`docker compose build backend` / `frontend`) is only needed after a
+dependency change (`requirements.txt` / `package.json`).
+
+## Running the agents from the command line
+
+Day-to-day use is through the UI above, which triggers the agents with
+the keywords approved on the Add Jobs / Candidate Profile pages (see
+[docs/ui-design.md](docs/ui-design.md)) -- neither agent decides its own
+search terms. The sections below are for running them directly, outside
+the app, e.g. for a smoke test or when iterating on one agent in
+isolation.
 
 The `agents` and `db` packages import across each other (e.g. the email
 agent uses `db.repository`), so run them as modules from the project root,
@@ -111,11 +138,17 @@ python -m agents.research_agent
 python -m agents.email_job_agent
 ```
 
+Run bare like this (no arguments), each uses its own small canned default
+keyword list (`DEFAULT_KEYWORDS` / `DEFAULT_SEARCH_QUERIES`) rather than
+anything from the database -- there's no candidate/recommendation lookup
+outside the FastAPI app.
+
 ### Research Agent smoke test
 
-`python -m agents.research_agent` runs a canned recommendation through web
-search (+ Gmail, if configured) and prints the hits. It does not write to
-the database yet.
+`python -m agents.research_agent` runs one web search per keyword (the
+canned default when run bare) and persists every genuine job posting it
+finds into the `jobs` table, same as triggering "Search the Web" from the
+UI.
 
 ### Email Job Ingest Agent
 
@@ -125,9 +158,9 @@ posting it finds into the `jobs` table, with a `job_sightings` row recording
 which email it came from. Needs both Gmail access (above) and the database
 (above) to be set up.
 
-Unlike the Research Agent's Gmail tool, this is **not** an LLM agent
-deciding what to search for or which links are real job postings. It's a
-deterministic pipeline (`agents/gmail_tools.py:search_job_postings`):
+This is **not** an LLM agent deciding what to search for or which links
+are real job postings. It's a deterministic pipeline
+(`agents/gmail_tools.py:iter_job_posting_batches`):
 
 - It always runs the same fixed list of Gmail searches
   (`gmail_tools.DEFAULT_SEARCH_QUERIES` — currently LinkedIn sender,
@@ -151,6 +184,14 @@ deterministic pipeline (`agents/gmail_tools.py:search_job_postings`):
   intermittent native crash (seen with flaky WSL2 networking) only kills a
   worker and gets retried, not the whole run. Rate-limit errors get their
   own longer backoff, separate from ordinary retries.
+- `iter_job_posting_batches` yields one query's results at a time rather
+  than collecting everything up front; `run_email_job_agent` persists (and
+  labels in Gmail) each batch before moving to the next query, so a crash
+  partway through a long query list only costs the in-flight batch, not
+  every earlier query's results too. When triggered from the UI, it also
+  reports progress (e.g. "Query 2 of 3: fetched 12 of 40 email(s)...") onto
+  the triggering `agent_runs` row as it goes, same for the Research Agent
+  per keyword.
 
 Jobs are deduplicated by posting URL (`jobs.dedupe_key`): the same job
 re-sighted later just updates `last_seen_at` and adds another

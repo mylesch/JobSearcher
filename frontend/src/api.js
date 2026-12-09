@@ -1,4 +1,9 @@
-export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+// Relative by default -- same-origin requests the Vite dev server proxies
+// to the backend container (see vite.config.js), so this works whether the
+// page was reached as localhost:5173 or a Tailscale address. Only set
+// VITE_API_URL to something absolute if you're not going through that
+// dev-server proxy (e.g. a production build served separately from the API).
+export const API_URL = import.meta.env.VITE_API_URL ?? "";
 
 async function request(path, options) {
   const res = await fetch(`${API_URL}${path}`, options);

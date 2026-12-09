@@ -50,7 +50,16 @@ services:
     container_name: jobsearcher-frontend
     restart: unless-stopped
     environment:
-      VITE_API_URL: http://localhost:8000
+      # No VITE_API_URL here -- the frontend calls relative /api/... paths,
+      # proxied by Vite's dev server to the backend service below (see
+      # vite.config.js), so there's no absolute host:port to get wrong when
+      # the page is reached from somewhere other than localhost.
+      #
+      # Both of these optional, read from .env (gitignored) -- see
+      # README.md "Running the app". Left unset here, they're no-ops in
+      # vite.config.js.
+      TAILSCALE_HOSTNAME: ${TAILSCALE_HOSTNAME:-}
+      TAILSCALE_SERVE: ${TAILSCALE_SERVE:-}
     ports:
       - "5173:5173"
     volumes:

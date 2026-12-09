@@ -42,11 +42,13 @@ See [docs/ui-design.md](docs/ui-design.md) for the full design.
 - Job Matcher
 - Job Analysis
 
-
-
 ## Architecture
 - LangChain for the agentic harness
 - Postgresql for the database. Provisioned through docker, managed by docker desktop
 - The agents will access the database through MCP
 - LangFuse for the observability. Provisioned through docker, managed by docker desktop
 - UI architecture — FastAPI + React/Vite containers added to the stack; API wraps agents/db directly for testability
+
+## Process
+- Always update relevant docs alongside any changes
+- Always ask before commiting or pushing changes
