@@ -7,9 +7,12 @@ from db.repository import (
     get_connection,
     get_current_user,
     get_latest_recommendation,
+    get_search_drafts,
     insert_candidate_document,
     list_candidate_documents,
     update_candidate_preferences,
+    update_recommendation_searches,
+    update_search_draft,
 )
 
 from ..text_extraction import UnsupportedDocumentType, extract_text
@@ -21,11 +24,24 @@ router = APIRouter(prefix="/api", tags=["candidate"])
 # agents/candidate_analysis_agent.py.
 _EMPLOYMENT_TYPES = {"remote", "hybrid", "onsite"}
 
+# Matches recommendation_keywords.channel (the keyword_channel enum).
+_CHANNELS = {"email", "web_search"}
+
 
 class PreferencesBody(BaseModel):
     instructions: str | None = None
     location: str | None = None
     employment_types: list[str] = []
+
+
+class SearchesBody(BaseModel):
+    email: list[str] = []
+    web_search: list[str] = []
+
+
+class SearchDraftBody(BaseModel):
+    channel: str
+    keywords: list[str] = []
 
 
 def _require_current_user(conn) -> dict:
@@ -41,7 +57,32 @@ def get_candidate_profile() -> dict:
         user = _require_current_user(conn)
         documents = list_candidate_documents(conn, user_id=user["id"])
         recommendation = get_latest_recommendation(conn, user_id=user["id"])
-    return {"user": user, "documents": documents, "recommendation": recommendation}
+        drafts = get_search_drafts(conn, user_id=user["id"])
+    return {"user": user, "documents": documents, "recommendation": recommendation, "drafts": drafts}
+
+
+@router.put("/candidate-profile/searches")
+def put_searches(body: SearchesBody) -> dict:
+    with get_connection() as conn:
+        user = _require_current_user(conn)
+        update_recommendation_searches(
+            conn, user_id=user["id"], keywords={"email": body.email, "web_search": body.web_search}
+        )
+        conn.commit()
+        recommendation = get_latest_recommendation(conn, user_id=user["id"])
+    return recommendation
+
+
+@router.patch("/candidate-profile/search-draft")
+def patch_search_draft(body: SearchDraftBody) -> dict:
+    if body.channel not in _CHANNELS:
+        raise HTTPException(status_code=400, detail=f"Invalid channel: {body.channel!r}")
+
+    with get_connection() as conn:
+        user = _require_current_user(conn)
+        update_search_draft(conn, user_id=user["id"], channel=body.channel, keywords=body.keywords)
+        conn.commit()
+    return {"status": "ok"}
 
 
 @router.put("/candidate-profile/preferences")

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { KeywordEditor } from "@/components/searches/KeywordEditor";
 import {
   Select,
   SelectContent,
@@ -49,6 +50,10 @@ export default function CandidateProfilePage() {
   const [employmentTypes, setEmploymentTypes] = useState([]);
   const [savingPreferences, setSavingPreferences] = useState(false);
 
+  const [emailSearches, setEmailSearches] = useState([]);
+  const [webSearches, setWebSearches] = useState([]);
+  const [savingSearches, setSavingSearches] = useState(false);
+
   const [analysisRun, setAnalysisRun] = useState({ status: "idle" });
   const analysisPollRef = useRef(null);
 
@@ -58,6 +63,8 @@ export default function CandidateProfilePage() {
         setProfile(data);
         setInstructions(data.user.analysis_instructions ?? "");
         setLocation(data.user.location ?? "");
+        setEmailSearches(data.recommendation?.keywords?.email ?? []);
+        setWebSearches(data.recommendation?.keywords?.web_search ?? []);
         setEmploymentTypes(data.user.employment_types ?? []);
         setError(null);
       })
@@ -148,6 +155,24 @@ export default function CandidateProfilePage() {
       setError(err.message);
     } finally {
       setSavingPreferences(false);
+    }
+  }
+
+  async function handleSaveSearches() {
+    setSavingSearches(true);
+    setError(null);
+    try {
+      const updated = await putJson("/api/candidate-profile/searches", {
+        email: emailSearches.map((k) => k.trim()).filter(Boolean),
+        web_search: webSearches.map((k) => k.trim()).filter(Boolean),
+      });
+      setProfile((prev) => ({ ...prev, recommendation: updated }));
+      setEmailSearches(updated.keywords.email);
+      setWebSearches(updated.keywords.web_search);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingSearches(false);
     }
   }
 
@@ -299,60 +324,66 @@ export default function CandidateProfilePage() {
             </div>
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Suggested Searches</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {recommendation ? (
-              <div className="space-y-3 text-sm">
-                <div>
-                  <p className="font-medium text-muted-foreground">Email searches</p>
-                  {recommendation.keywords.email.length > 0 ? (
-                    <ul className="list-inside list-disc">
-                      {recommendation.keywords.email.map((kw, i) => (
-                        <li key={i}>{kw}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-muted-foreground">None suggested.</p>
-                  )}
-                </div>
-                <div>
-                  <p className="font-medium text-muted-foreground">Web searches</p>
-                  {recommendation.keywords.web_search.length > 0 ? (
-                    <ul className="list-inside list-disc">
-                      {recommendation.keywords.web_search.map((kw, i) => (
-                        <li key={i}>{kw}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-muted-foreground">None suggested.</p>
-                  )}
-                </div>
-                <p>Notes: {recommendation.notes ?? "-"}</p>
-                <p>Generated: {new Date(recommendation.generated_at).toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground">
-                  Edited on the Add Jobs page before running a search, not here.
-                </p>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No suggested searches yet.</p>
-            )}
-            <div className="flex items-center gap-3">
-              <Button onClick={handleRegenerateRecommendation} disabled={analysisRun.status === "running"}>
-                {analysisRun.status === "running" ? "Regenerating..." : "Regenerate suggested searches"}
-              </Button>
-              {analysisRun.status === "failed" && (
-                <span className="text-sm text-destructive">
-                  Failed: {analysisRun.result_summary?.error ?? "unknown error"}
-                </span>
-              )}
-            </div>
-          </CardContent>
-        </Card>
       </div>
+
+      {/* Full width, not capped at max-w-3xl like the cards above --
+          same reasoning as the Add Jobs search tabs: these boxes need
+          room to show a long search phrase. */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>Suggested Searches</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="space-y-4 text-sm">
+            <div>
+              <h3 className="mb-1 font-medium">Email searches</h3>
+              <KeywordEditor
+                keywords={emailSearches}
+                onChange={setEmailSearches}
+                disabled={savingSearches}
+                label={null}
+              />
+            </div>
+            <div>
+              <h3 className="mb-1 font-medium">Web searches</h3>
+              <KeywordEditor
+                keywords={webSearches}
+                onChange={setWebSearches}
+                disabled={savingSearches}
+                label={null}
+              />
+            </div>
+            <div>
+              <Button onClick={handleSaveSearches} disabled={savingSearches}>
+                {savingSearches ? "Saving..." : "Save searches"}
+              </Button>
+            </div>
+            {recommendation && (
+              <>
+                <div>
+                  <h3 className="mb-1 font-medium">Notes</h3>
+                  <p>{recommendation.notes ?? "-"}</p>
+                </div>
+                <p>Generated: {new Date(recommendation.generated_at).toLocaleString()}</p>
+              </>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Check Emails and Search the Web each remember their own edits once changed there --
+              use "Reset to suggested searches" on those tabs to pull these back in.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button onClick={handleRegenerateRecommendation} disabled={analysisRun.status === "running"}>
+              {analysisRun.status === "running" ? "Regenerating..." : "Regenerate suggested searches"}
+            </Button>
+            {analysisRun.status === "failed" && (
+              <span className="text-sm text-destructive">
+                Failed: {analysisRun.result_summary?.error ?? "unknown error"}
+              </span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
     </PageShell>
   );
 }

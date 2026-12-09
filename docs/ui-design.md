@@ -109,8 +109,8 @@ message.
   existed and were just re-sighted by this run, not only brand-new ones).
   Backed by the database, not local React state, so it's still correct
   after navigating away to Job List and back, or reloading. The search
-  boxes themselves (below) are **not** persisted — they reset to the
-  latest suggestion on reload unless a search has already been submitted.
+  boxes themselves (below) are also backed by the database (each tab's
+  own `draft_*_keywords` column), so edits there survive reload too.
 - **Manual URL** tab: no `agent_runs` row (it's synchronous) — the
   created/updated job comes back directly in the request response.
 
@@ -128,18 +128,25 @@ message.
   Candidate Analysis Agent's **suggested searches** are two separate
   lists (one phrased for a Gmail search, one for a web search), not one
   shared list reused on both tabs:
-  - **Search boxes:** labelled "Suggested searches" (not "job
-    recommendations" — the agent isn't recommending jobs here, just
-    search terms). On opening the tab, pre-filled with the latest
-    `keyword_recommendations`' entries for that tab's channel
-    (`recommendation_keywords` rows where `channel = 'email'` or
-    `'web_search'` respectively), one editable text box per search. Each
-    box has a delete ("x") control; a "+ Add search" button appends a
-    new empty box for the user's own search term. Editing/adding/deleting
-    boxes is local to the browser until Search is clicked — nothing is
-    saved to the database until then, so navigating away before clicking
-    Search loses those edits (the tab just re-seeds from the latest
-    suggestion next time it's opened).
+  - **Search boxes:** one editable text box per search, add ("+ Add
+    search") and delete ("x") controls -- the same editor used on the
+    Candidate Profile page's own suggested-searches lists (shared
+    `KeywordEditor` component). Not width-capped like Manual URL's card,
+    since a search phrase can run well past what a narrower box would
+    show; a box also expands vertically, wrapping onto as many lines as
+    its full text needs, while focused (tap or click into it), then
+    collapses back to one line on blur -- works the same with touch
+    (e.g. iPad) as with a mouse, unlike a hover-only tooltip. On first
+    ever use, pre-filled from the
+    latest suggestion (`recommendation_keywords` rows for that tab's
+    channel); after that, from the tab's own remembered contents
+    (`users.draft_email_keywords` / `draft_web_search_keywords`), which
+    every edit here updates (debounced) regardless of whether a search is
+    ever run. A **"Reset to suggested searches"** button next to Search
+    overwrites the boxes (and the remembered contents) with a fresh
+    snapshot of the current suggestion from the Candidate Profile page --
+    the only thing that pulls that suggestion back in once a tab has its
+    own edits.
   - **Search button:** disabled when there are no non-empty boxes, or
     when a run of this tab's `run_type` is already in flight (enforced at
     the DB level by `agent_runs`' partial unique index, so this also
@@ -171,12 +178,11 @@ free-text instructions to the analysis agent. **First page being built.**
 **Data shown:** list of uploaded `candidate_documents` (type, title,
 filename, uploaded date) each with a download link; the user's
 `location`, `employment_types`, and `analysis_instructions`; the latest
-**suggested searches** (`keyword_recommendations.notes`, plus its two
-`recommendation_keywords` lists — one labelled "Email searches", one
-"Web searches"), shown **read-only** here for reference — they're edited
-on the Add Jobs page before running a search. Labelled as suggested
-searches, not job recommendations, since the agent isn't recommending
-specific jobs — only the terms to search for.
+**suggested searches** (`keyword_recommendations.notes`, read-only, plus
+its two `recommendation_keywords` lists — one labelled "Email searches",
+one "Web searches"). Labelled as suggested searches, not job
+recommendations, since the agent isn't recommending specific jobs — only
+the terms to search for.
 
 **Actions / inputs:**
 - Upload control per doc type (CV / LinkedIn / Other). On upload: the
@@ -194,14 +200,26 @@ specific jobs — only the terms to search for.
   separate filter anywhere downstream — neither the Research Agent nor
   the Email Job Ingest Agent does any filtering beyond running each
   approved search verbatim.
+- **Email searches** and **Web searches** are each editable here (same
+  `KeywordEditor` add/delete/edit boxes as the Add Jobs tabs, including
+  the expand-on-focus behavior for a box too narrow to show its full
+  text), with their own "Save searches" button — updates
+  `recommendation_keywords` for the *latest* recommendation in place
+  (`update_recommendation_searches`), not a new recommendation row. This
+  is the baseline the Add Jobs tabs' own "Reset to suggested searches"
+  buttons pull from -- editing and saving here is the only way to change
+  what that reset produces, short of a full regeneration. Unlike the rest
+  of this page's cards, this one isn't width-capped, for the same reason
+  as the Add Jobs search boxes.
 - "Regenerate suggested searches" button (re-runs the Candidate Analysis
   Agent) — same background/poll/status/disabled-while-running pattern as
   Add Jobs' two triggers, `agent_runs(run_type = 'candidate_analysis')`.
   Replaces both lists outright: it inserts a new `keyword_recommendations`
-  row (with fresh `recommendation_keywords` for both channels), and
+  row (with fresh `recommendation_keywords` for both channels), discards
+  this page's in-progress edits in favor of the fresh suggestion, and
   everywhere that reads "the latest" recommendation — this page and both
-  Add Jobs tabs — switches to it. The superseded row/searches aren't
-  deleted, just no longer the one anything reads.
+  Add Jobs tabs (if reset to it) — switches to it. The superseded row/
+  searches aren't deleted, just no longer the one anything reads.
 
 ## Out of scope for this doc
 

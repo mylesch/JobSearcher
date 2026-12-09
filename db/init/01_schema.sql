@@ -31,6 +31,14 @@ CREATE TABLE users (
     -- downstream applies them as a separate filter.
     location TEXT,
     employment_types employment_type[] NOT NULL DEFAULT '{}',
+    -- The Add Jobs tabs' own remembered search-box contents, kept separate
+    -- from recommendation_keywords (the Candidate Profile's suggested
+    -- baseline) so edits there stick without running a search. NULL means
+    -- "never customized on that tab, follow the latest suggestion"; the
+    -- "Reset to suggested searches" button sets these back to a snapshot
+    -- of the current suggestion.
+    draft_email_keywords JSONB,
+    draft_web_search_keywords JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

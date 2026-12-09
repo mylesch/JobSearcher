@@ -360,6 +360,73 @@ def save_keyword_recommendation(
     return str(recommendation_id)
 
 
+def update_recommendation_searches(
+    conn: psycopg.Connection, *, user_id: str, keywords: dict[str, list[str]]
+) -> str:
+    """Direct edit of the latest recommendation's searches from the
+    Candidate Profile page -- updates recommendation_keywords in place
+    rather than inserting a new keyword_recommendations row, since this is
+    a user edit, not a fresh agent-generated recommendation. Creates an
+    (empty-notes) recommendation row first if the user doesn't have one
+    yet. `keywords` maps channel ("email" / "web_search") to its full
+    replacement list."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id FROM keyword_recommendations WHERE user_id = %s ORDER BY generated_at DESC LIMIT 1",
+            (user_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            cur.execute(
+                "INSERT INTO keyword_recommendations (user_id, notes) VALUES (%s, NULL) RETURNING id",
+                (user_id,),
+            )
+            recommendation_id = cur.fetchone()[0]
+        else:
+            recommendation_id = row[0]
+            cur.execute(
+                "DELETE FROM recommendation_keywords WHERE recommendation_id = %s", (recommendation_id,)
+            )
+
+        rows = [
+            (recommendation_id, channel, keyword)
+            for channel, channel_keywords in keywords.items()
+            for keyword in channel_keywords
+        ]
+        if rows:
+            cur.executemany(
+                """
+                INSERT INTO recommendation_keywords (recommendation_id, channel, keyword)
+                VALUES (%s, %s, %s)
+                """,
+                rows,
+            )
+    return str(recommendation_id)
+
+
+def get_search_drafts(conn: psycopg.Connection, *, user_id: str) -> dict:
+    """The Add Jobs tabs' own remembered search-box contents (see
+    users.draft_email_keywords / draft_web_search_keywords) -- None per
+    channel means that tab has never been customized, so it should keep
+    following the latest suggestion instead."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT draft_email_keywords, draft_web_search_keywords FROM users WHERE id = %s",
+            (user_id,),
+        )
+        row = cur.fetchone()
+        return {"email": row[0], "web_search": row[1]}
+
+
+def update_search_draft(conn: psycopg.Connection, *, user_id: str, channel: str, keywords: list[str]) -> None:
+    """Persists one Add Jobs tab's current box contents so they survive a
+    reload/navigation without needing a search run. `channel` is already
+    validated by the caller (route)."""
+    column = "draft_email_keywords" if channel == "email" else "draft_web_search_keywords"
+    with conn.cursor() as cur:
+        cur.execute(f"UPDATE users SET {column} = %s WHERE id = %s", (Json(keywords), user_id))
+
+
 def list_jobs(
     conn: psycopg.Connection,
     *,

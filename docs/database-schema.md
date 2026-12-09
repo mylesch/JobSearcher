@@ -41,20 +41,35 @@ stand the database up.
   the schema and the user-facing term have diverged.
 - **That list of searches is actually two independent lists, one per
   channel** (`recommendation_keywords.channel`: `email` or `web_search`),
-  because email and web searches want differently-phrased terms. The Add
-  Jobs page seeds each tab's editable search boxes from the matching
-  channel's list, and the Research Agent / Email Job Ingest Agent each run
-  one search per approved entry, verbatim — neither agent decides its
-  own search terms any more. Box edits aren't saved until the user runs a
-  search, at which point the submitted list is kept on the triggering
-  `agent_runs` row (`agent_runs.keywords`), not written back to
-  `recommendation_keywords`.
-- **Regenerating replaces both lists outright**, not additively:
+  because email and web searches want differently-phrased terms. The
+  Research Agent / Email Job Ingest Agent each run one search per approved
+  entry, verbatim — neither agent decides its own search terms any more.
+- **`recommendation_keywords` is directly user-editable from the
+  Candidate Profile page**, not just agent-written: its "Save searches"
+  button calls `update_recommendation_searches`, which replaces the
+  *latest* recommendation's rows for both channels in place (no new
+  `keyword_recommendations` row, since this isn't a fresh agent
+  generation) — creating an empty-notes recommendation first if the user
+  doesn't have one yet. This is the "suggested searches" baseline that
+  Add Jobs' "Reset to suggested searches" buttons (below) pull from.
+- **Regenerating still replaces both lists outright**, not additively:
   "Regenerate suggested searches" inserts a new `keyword_recommendations`
   row (with fresh `recommendation_keywords` for both channels), and every
   reader of "the latest" (Candidate Profile, both Add Jobs tabs) picks
   that one up. The superseded row and its searches aren't deleted, just
   no longer the one anything queries for "latest".
+- **The Add Jobs tabs' own search boxes are remembered independently of
+  the suggested searches**, via `users.draft_email_keywords` /
+  `draft_web_search_keywords` (JSONB arrays, one per channel). Every edit
+  on a Check Emails / Search the Web tab is persisted (debounced) to its
+  channel's column, so it survives navigation/reload without needing a
+  search run. NULL means that tab has never been customized, so it keeps
+  following the latest suggestion; "Reset to suggested searches" writes a
+  concrete snapshot of the current suggestion into the column (so it's
+  not a subscription -- it won't auto-update if the suggestion changes
+  again after that). These columns are deliberately not
+  `recommendation_keywords` rows: they're per-tab scratch state, not a
+  suggestion, and don't need regeneration history.
 - **UI/doc prose says "search"/"searches"; the schema still says
   "keyword"**: `keyword_recommendations`, `recommendation_keywords`, and
   the `keyword_channel` enum keep their original names rather than being
@@ -135,6 +150,8 @@ as a table since every other table hangs off a user.
 | `analysis_instructions` | `text` | free-text instructions to the Candidate Analysis Agent (use case 1); persists across regenerations, unlike `keyword_recommendations.notes` which is the agent's output from one run |
 | `location` | `text` | structured input to the Candidate Analysis Agent, alongside `analysis_instructions` -- baked into its generated search phrasing, since nothing downstream applies it as a separate filter |
 | `employment_types` | `employment_type[]` | not null, default `{}`; same purpose as `location` -- which of remote/hybrid/onsite to bake into generated searches |
+| `draft_email_keywords` | `jsonb` | nullable array of strings; the Check Emails tab's own remembered search-box contents, independent of `recommendation_keywords` -- see the design note above |
+| `draft_web_search_keywords` | `jsonb` | same, for the Search the Web tab |
 | `created_at` | `timestamptz` | default `now()` |
 
 ### `candidate_documents`

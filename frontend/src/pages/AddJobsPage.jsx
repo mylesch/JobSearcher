@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { getJson, postJson } from "../api";
+import { getJson, patchJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { JobResultsTable } from "@/components/jobs/JobResultsTable";
+import { KeywordEditor } from "@/components/searches/KeywordEditor";
 import { cn } from "cn";
 
 const TABS = [
@@ -46,67 +47,31 @@ function TabBar({ active, onChange }) {
   );
 }
 
-// Editable suggested searches -- not job recommendations, see
-// docs/database-schema.md -- for one channel. Local to the browser until
-// Search is clicked; nothing here is persisted.
-function KeywordEditor({ keywords, onChange, disabled }) {
-  function updateAt(index, value) {
-    onChange(keywords.map((k, i) => (i === index ? value : k)));
-  }
-  function removeAt(index) {
-    onChange(keywords.filter((_, i) => i !== index));
-  }
-  function add() {
-    onChange([...keywords, ""]);
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium text-muted-foreground">Suggested searches</p>
-      {keywords.length === 0 && (
-        <p className="text-sm text-muted-foreground">No searches yet -- add one below.</p>
-      )}
-      {keywords.map((keyword, i) => (
-        <div key={i} className="flex items-center gap-2">
-          <Input
-            value={keyword}
-            onChange={(e) => updateAt(i, e.target.value)}
-            placeholder="e.g. Solution Architect London remote"
-            disabled={disabled}
-            className="flex-1"
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => removeAt(i)}
-            disabled={disabled}
-            aria-label="Remove search"
-          >
-            ×
-          </Button>
-        </div>
-      ))}
-      <div>
-        <Button type="button" variant="outline" size="sm" onClick={add} disabled={disabled}>
-          + Add search
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-// Check Emails / Search the Web tabs share this: editable search boxes
-// seeded from this channel's suggested searches, a Search button, and --
-// once the run finishes -- a job-list view scoped to just this run's jobs,
-// not the full Job List.
-function KeywordSearchTab({ runType, suggestedKeywords }) {
-  const [keywords, setKeywords] = useState(() =>
-    suggestedKeywords.length > 0 ? suggestedKeywords : [""]
-  );
+// Check Emails / Search the Web tabs share this: editable search boxes,
+// a Search button, and -- once the run finishes -- a job-list view scoped
+// to just this run's jobs, not the full Job List.
+//
+// The boxes seed from draftKeywords (this tab's own remembered edits, see
+// users.draft_email_keywords / draft_web_search_keywords) if there is one,
+// falling back to suggestedKeywords (the Candidate Profile's current
+// suggestion) only the first time this tab is ever used. Every subsequent
+// edit is persisted (debounced) back to that same draft, independently of
+// the other tab and of the suggestion -- "Reset to suggested searches" is
+// the only thing that pulls the suggestion back in.
+function KeywordSearchTab({ runType, channel, suggestedKeywords, draftKeywords }) {
+  const [keywords, setKeywords] = useState(() => {
+    const seed = draftKeywords ?? suggestedKeywords;
+    return seed.length > 0 ? seed : [""];
+  });
   const [run, setRun] = useState({ status: "idle" });
   const [error, setError] = useState(null);
   const pollRef = useRef(null);
+  const draftSaveRef = useRef(null);
+  const skipNextSaveRef = useRef(true);
+  const keywordsRef = useRef(keywords);
+  const channelRef = useRef(channel);
+  keywordsRef.current = keywords;
+  channelRef.current = channel;
 
   function loadRun() {
     return getJson(`/api/agent-runs/${runType}`).then((data) => {
@@ -140,6 +105,41 @@ function KeywordSearchTab({ runType, suggestedKeywords }) {
     };
   }, [run.status]);
 
+  // Skips the save on the very first render (just the seed from
+  // draftKeywords/suggestedKeywords, not a real edit) so a tab that's
+  // never been touched keeps following the suggestion instead of locking
+  // in today's snapshot of it. Debounced while typing; flushed immediately
+  // on unmount (below) so switching tabs right after an edit doesn't drop
+  // it along with the cancelled timer.
+  function saveDraft(toSave) {
+    draftSaveRef.current = null;
+    patchJson("/api/candidate-profile/search-draft", { channel: channelRef.current, keywords: toSave }).catch(
+      () => {
+        // Best-effort -- losing one debounced save isn't worth surfacing.
+      }
+    );
+  }
+
+  useEffect(() => {
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    clearTimeout(draftSaveRef.current);
+    draftSaveRef.current = setTimeout(() => saveDraft(keywords), 500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keywords, channel]);
+
+  useEffect(() => {
+    return () => {
+      if (draftSaveRef.current) {
+        clearTimeout(draftSaveRef.current);
+        saveDraft(keywordsRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const nonEmptyKeywords = keywords.map((k) => k.trim()).filter(Boolean);
   const isRunning = run.status === "running";
 
@@ -151,6 +151,10 @@ function KeywordSearchTab({ runType, suggestedKeywords }) {
     } catch (err) {
       setError(err.message);
     }
+  }
+
+  function resetToSuggested() {
+    setKeywords(suggestedKeywords.length > 0 ? suggestedKeywords : [""]);
   }
 
   function updateJobInResults(jobId, patch) {
@@ -172,6 +176,9 @@ function KeywordSearchTab({ runType, suggestedKeywords }) {
           <div className="flex items-center gap-3">
             <Button onClick={startSearch} disabled={isRunning || nonEmptyKeywords.length === 0}>
               {isRunning ? "Running..." : "Search"}
+            </Button>
+            <Button variant="outline" onClick={resetToSuggested} disabled={isRunning}>
+              Reset to suggested searches
             </Button>
             {isRunning && run.progress && (
               <span className="text-sm text-muted-foreground">{run.progress}</span>
@@ -267,12 +274,16 @@ export default function AddJobsPage() {
     email: [],
     web_search: [],
   });
+  const [draftKeywords, setDraftKeywords] = useState({ email: null, web_search: null });
 
   useEffect(() => {
     getJson("/api/candidate-profile")
       .then((data) => {
         if (data.recommendation?.keywords) {
           setRecommendationKeywords(data.recommendation.keywords);
+        }
+        if (data.drafts) {
+          setDraftKeywords(data.drafts);
         }
       })
       .catch(() => {
@@ -291,13 +302,17 @@ export default function AddJobsPage() {
       {activeTab === "email_check" && (
         <KeywordSearchTab
           runType="email_check"
+          channel="email"
           suggestedKeywords={recommendationKeywords.email ?? []}
+          draftKeywords={draftKeywords.email}
         />
       )}
       {activeTab === "web_search" && (
         <KeywordSearchTab
           runType="web_search"
+          channel="web_search"
           suggestedKeywords={recommendationKeywords.web_search ?? []}
+          draftKeywords={draftKeywords.web_search}
         />
       )}
     </PageShell>
