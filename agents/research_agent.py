@@ -7,8 +7,14 @@ from langfuse.langchain import CallbackHandler
 
 from agents.gmail_tools import build_gmail_job_tools
 from agents.models import ResearchResult
+from db.repository import get_connection, normalize_job_url, record_sighting, upsert_job
 
 load_dotenv()
+
+# Canned search used until the Candidate Analysis Agent exists (see CLAUDE.md
+# "LATER PHASE" note) -- the same defaults as this module's own __main__.
+DEFAULT_RECOMMENDATION = "Solution Architect or Consultant"
+DEFAULT_LOCATION = "Oxford, UK"
 
 SYSTEM_PROMPT_TEMPLATE = """You are the Research Agent in a job-search pipeline.
 
@@ -90,6 +96,58 @@ def run_research_agent(
     )
     get_client().flush()
     return result["structured_response"]
+
+
+def run_web_search_ingest(
+    recommendation: str = DEFAULT_RECOMMENDATION,
+    location: str = DEFAULT_LOCATION,
+    radius_miles: int = 25,
+    include_remote: bool = True,
+    include_hybrid: bool = True,
+) -> dict:
+    """Runs the Research Agent's web search and persists what it finds.
+
+    Gmail is deliberately excluded here (include_gmail=False) -- that's the
+    separate "Check Emails" trigger (agents/email_job_agent.py), not this one.
+    """
+    research_result = run_research_agent(
+        recommendation,
+        location,
+        radius_miles=radius_miles,
+        include_remote=include_remote,
+        include_hybrid=include_hybrid,
+        include_gmail=False,
+    )
+
+    inserted = 0
+    updated = 0
+    with get_connection() as conn:
+        for hit in research_result.hits:
+            job_id, was_inserted = upsert_job(
+                conn,
+                dedupe_key=normalize_job_url(hit.url),
+                title=hit.title,
+                company=hit.company,
+                location=hit.location,
+                url=hit.url,
+                overview=hit.summary,
+                discovered_via="web_search",
+                raw_data=hit.model_dump(mode="json"),
+            )
+            record_sighting(
+                conn,
+                job_id=job_id,
+                channel="web_search",
+                source_ref=hit.url,
+                raw_payload=hit.model_dump(mode="json"),
+            )
+            if was_inserted:
+                inserted += 1
+            else:
+                updated += 1
+        conn.commit()
+
+    return {"hits": research_result.hits, "inserted": inserted, "updated": updated}
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .routes.agent_runs import router as agent_runs_router
 from .routes.candidate import router as candidate_router
 from .routes.jobs import router as jobs_router
 
@@ -18,6 +19,7 @@ app.add_middleware(
 
 app.include_router(candidate_router)
 app.include_router(jobs_router)
+app.include_router(agent_runs_router)
 
 
 @app.get("/api/health")

@@ -94,6 +94,7 @@ CREATE TABLE job_sightings (
     channel discovery_channel NOT NULL,
     source_ref TEXT,
     raw_payload JSONB,
+    source_dated_at TIMESTAMPTZ,
     seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

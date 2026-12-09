@@ -2,6 +2,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from agents.manual_job_agent import UnfetchableUrl, add_job_from_url
 from db.repository import (
     get_connection,
     get_current_user,
@@ -22,6 +23,10 @@ class StatusUpdate(BaseModel):
 class FeedbackCreate(BaseModel):
     feedback: str
     rating: int | None = None
+
+
+class ManualJobCreate(BaseModel):
+    url: str
 
 
 @router.get("/jobs")
@@ -52,6 +57,18 @@ def get_jobs(
             conn.rollback()
             raise HTTPException(status_code=400, detail="Invalid filter value") from exc
     return {"items": items, "has_more": has_more}
+
+
+@router.post("/jobs/manual")
+def post_manual_job(body: ManualJobCreate) -> dict:
+    try:
+        job_id, _was_inserted = add_job_from_url(body.url)
+    except UnfetchableUrl as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with get_connection() as conn:
+        job = get_job_detail(conn, job_id=job_id)
+    return job
 
 
 @router.get("/jobs/{job_id}")

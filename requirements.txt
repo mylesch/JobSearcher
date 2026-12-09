@@ -3,6 +3,7 @@ fastapi
 python-docx
 python-multipart
 pypdf
+requests
 uvicorn[standard]
 langchain
 langchain-anthropic

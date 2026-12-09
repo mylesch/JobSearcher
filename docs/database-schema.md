@@ -160,7 +160,8 @@ search).
 | `channel` | `discovery_channel` enum | |
 | `source_ref` | `text` | URL, Gmail message/thread id, or null for manual |
 | `raw_payload` | `jsonb` | the raw hit as the agent returned it, pre-merge |
-| `seen_at` | `timestamptz` | default `now()` |
+| `source_dated_at` | `timestamptz` | nullable; the source's own date (e.g. the email's `Date` header) -- when the posting/alert was actually sent, distinct from `seen_at` below. Populated for email today; null where a channel has no such date yet (e.g. web search hits) |
+| `seen_at` | `timestamptz` | default `now()`; when *we* recorded this sighting, not when the source dates itself |
 
 ### `job_feedback`
 User feedback on a job. Use case 3/4 ("reviews retrieved jobs and provides

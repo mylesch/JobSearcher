@@ -1,6 +1,7 @@
 import os
 import re
 from collections.abc import Iterable
+from datetime import datetime
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 import psycopg
@@ -408,7 +409,7 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
 
         cur.execute(
             """
-            SELECT channel, source_ref, seen_at
+            SELECT channel, source_ref, source_dated_at, seen_at
             FROM job_sightings
             WHERE job_id = %s
             ORDER BY seen_at DESC
@@ -416,7 +417,12 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
             (job_id,),
         )
         job["sightings"] = [
-            {"channel": r[0], "source_ref": r[1], "seen_at": r[2].isoformat()}
+            {
+                "channel": r[0],
+                "source_ref": r[1],
+                "source_dated_at": r[2].isoformat() if r[2] else None,
+                "seen_at": r[3].isoformat(),
+            }
             for r in cur.fetchall()
         ]
 
@@ -437,6 +443,52 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
         return job
 
 
+def get_latest_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: str) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, status, result_summary, started_at, finished_at
+            FROM agent_runs
+            WHERE user_id = %s AND run_type = %s
+            ORDER BY started_at DESC
+            LIMIT 1
+            """,
+            (user_id, run_type),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "id": str(row[0]),
+            "status": row[1],
+            "result_summary": row[2],
+            "started_at": row[3].isoformat(),
+            "finished_at": row[4].isoformat() if row[4] else None,
+        }
+
+
+def start_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: str) -> str:
+    """Raises psycopg.errors.UniqueViolation if one of this type is already running."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO agent_runs (user_id, run_type) VALUES (%s, %s) RETURNING id",
+            (user_id, run_type),
+        )
+        return str(cur.fetchone()[0])
+
+
+def finish_agent_run(conn: psycopg.Connection, *, run_id: str, status: str, result_summary: dict) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE agent_runs
+            SET status = %s, result_summary = %s, finished_at = now()
+            WHERE id = %s
+            """,
+            (status, Json(result_summary), run_id),
+        )
+
+
 def record_sighting(
     conn: psycopg.Connection,
     *,
@@ -444,12 +496,13 @@ def record_sighting(
     channel: str,
     source_ref: str | None,
     raw_payload: dict,
+    source_dated_at: datetime | None = None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO job_sightings (job_id, channel, source_ref, raw_payload)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO job_sightings (job_id, channel, source_ref, raw_payload, source_dated_at)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (job_id, channel, source_ref, Json(raw_payload)),
+            (job_id, channel, source_ref, Json(raw_payload), source_dated_at),
         )

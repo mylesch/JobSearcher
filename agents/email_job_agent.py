@@ -1,4 +1,6 @@
 import logging
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
@@ -62,6 +64,18 @@ class EmailJobHit(BaseModel):
     url: str
     summary: str
     source_message_id: str | None = None
+    source_dated_at: datetime | None = None
+
+
+def _parse_email_date(raw_date: str) -> datetime | None:
+    """The email's own `Date` header, distinct from when we (re-)found it."""
+    if not raw_date:
+        return None
+    try:
+        return parsedate_to_datetime(raw_date)
+    except (TypeError, ValueError):
+        logger.warning("Could not parse email Date header %r", raw_date)
+        return None
 
 
 def _extract_job_fields(candidates: list[dict]) -> list[ExtractedJobField | None]:
@@ -138,6 +152,7 @@ def run_email_job_agent(queries: list[str] = DEFAULT_SEARCH_QUERIES, force_repro
                 url=candidate["link_url"],
                 summary=summary,
                 source_message_id=candidate["message_id"],
+                source_dated_at=_parse_email_date(candidate.get("date", "")),
             )
         )
 
@@ -154,14 +169,15 @@ def run_email_job_agent(queries: list[str] = DEFAULT_SEARCH_QUERIES, force_repro
                 url=hit.url,
                 overview=hit.summary,
                 discovered_via="email",
-                raw_data=hit.model_dump(),
+                raw_data=hit.model_dump(mode="json"),
             )
             record_sighting(
                 conn,
                 job_id=job_id,
                 channel="email",
                 source_ref=hit.source_message_id,
-                raw_payload=hit.model_dump(),
+                raw_payload=hit.model_dump(mode="json"),
+                source_dated_at=hit.source_dated_at,
             )
             if was_inserted:
                 inserted += 1
