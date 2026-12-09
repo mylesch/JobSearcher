@@ -31,6 +31,7 @@ export default function JobListPage() {
 
   const [jobs, setJobs] = useState([]);
   const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -57,6 +58,7 @@ export default function JobListPage() {
         .then((data) => {
           setJobs((prev) => (append ? [...prev, ...data.items] : data.items));
           setHasMore(data.has_more);
+          setTotal(data.total);
         })
         .catch((err) => setError(err.message))
         .finally(() => setLoading(false));
@@ -96,7 +98,14 @@ export default function JobListPage() {
   return (
     <PageShell>
       <div className="mb-6 flex items-center justify-between">
-        <h1 className="text-2xl font-semibold tracking-tight">Jobs</h1>
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">Jobs</h1>
+          {total !== null && (
+            <span className="text-sm text-muted-foreground">
+              {total} matching job{total === 1 ? "" : "s"}
+            </span>
+          )}
+        </div>
         <Button onClick={() => navigate("/add-jobs")}>Add jobs</Button>
       </div>
 

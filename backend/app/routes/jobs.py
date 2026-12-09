@@ -42,7 +42,7 @@ def get_jobs(
 ) -> dict:
     with get_connection() as conn:
         try:
-            items, has_more = list_jobs(
+            items, has_more, total = list_jobs(
                 conn,
                 statuses=status,
                 role_class=role_class,
@@ -56,7 +56,7 @@ def get_jobs(
         except psycopg.errors.InvalidTextRepresentation as exc:
             conn.rollback()
             raise HTTPException(status_code=400, detail="Invalid filter value") from exc
-    return {"items": items, "has_more": has_more}
+    return {"items": items, "has_more": has_more, "total": total}
 
 
 @router.post("/jobs/manual")

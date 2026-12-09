@@ -60,6 +60,9 @@ graph TD
   composer (free-text + optional rating) -> new `job_feedback` row. Works
   on any job regardless of its current status, not just when rejecting.
 - Infinite scroll (not paginated) as the job count grows.
+- Header shows a count of jobs matching the current filters (`GET
+  /api/jobs`'s `total`, a `count(*)` over the same `WHERE` clause as the
+  page itself -- not just the loaded page's row count).
 
 ### Job Detail
 

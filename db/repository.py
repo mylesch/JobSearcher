@@ -371,8 +371,8 @@ def list_jobs(
     sort: str = "match_score",
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[dict], bool]:
-    """Job List page's feed. Returns (rows, has_more)."""
+) -> tuple[list[dict], bool, int]:
+    """Job List page's feed. Returns (rows, has_more, total_matching)."""
     where = []
     params: dict = {}
 
@@ -409,6 +409,12 @@ def list_jobs(
         )
         rows = cur.fetchall()
 
+        cur.execute(
+            f"SELECT count(*) FROM jobs {where_clause}",
+            params,
+        )
+        total = cur.fetchone()[0]
+
     has_more = len(rows) > limit
     rows = rows[:limit]
     return (
@@ -426,6 +432,7 @@ def list_jobs(
             for row in rows
         ],
         has_more,
+        total,
     )
 
 
