@@ -1,15 +1,17 @@
 # JobSearcher
 
-This is an agentic AI solutions to search for, and analyse, jobs published on the Internet
+This is an agentic AI solutions to search for, store, and analyse, job opennings published on the Internet. It will record a set of jobs received through a number of channels (manually added by users, or found by agents, for instance), and analyse the jobs to see how suitable they may be for the user. The user will reviews the availble jobs and update the system with feedback
 
 ## Actors
 - A user
 - Agents in a workflow
 
 ## Use Cases
-1. User: Upload supporting docs so that the system can understand their history and skills. These might be a CV, a Linkedin page or other docs (LATER PHASE: For now I will provide hard coded documents)
-2. User: initiates the workflow to retrieve and process matching jobs
-3. User: Reviews retrieved jobs
+1. User: Upload supporting docs so that the system can understand their history and skills. These might be a CV, a Linkedin page or other docs (LATER PHASE: For now I will provide hard coded documents). It will also allow the user to add a free-text box to provide further instructions to the analysis agent
+2. Agents: Search for available jobs, e.g. by searching the user's email notifications of jobs or search the internet
+3. User: Adds jobs to the system. 
+4. Agemts: Analyse jobs for applicability to the user
+3. User: Reviews retrieved jobs and provides feedback
 
 ## Components
 - A GUI for users to perform their use cases
@@ -19,22 +21,17 @@ This is an agentic AI solutions to search for, and analyse, jobs published on th
 
 ## Workflow
 1. The Candidate Analyis Agent will analyse the candidates docs to determine the type of job which a user might match (LATER PHASE: Currently use a canned search for "Solution Architect or Consultant")
-2. The Research Agent will decide what internet searches to perform for vacancies matching the Candidate Analysis Agent recommendations
-3. The Job Matcher Agent will analyse the hits to see if any of the results have previously been seen and persisted
-4. The Job Analysis Agent will review them for a fit against the users skills and update the database
+2. The Research Agent will decide what internet searches to perform for vacancies matching the Candidate Analysis Agent recommendations. it may also search the users email inbox for recent emails about potentially interesting vacancies
+3. The Job Matcher Agent will analyse the hits to see if any of the results have previously been seen and persisted and update previous data, if required
+4. The Job Analysis Agent will review them for a fit against the users skills and update the database. It will also record full text of the jobspec and break the jobsepc into pieces particuarly including skills, categorise the jobs according to important aspects of the users skills and/or instructions
 
 ### Tools
 - web search
+- email inbox search
 - database access
 
 ## Database Schema
-- A superset of any structure data retrieved during web search and including output from the Job Analysis Agent including
-    - Match Score
-    - Job location
-    - Job overview
-    - Responsilities
-    - Requirements
-    - The Role classes (Internal, Vendor, Consultant)
+See [docs/database-schema.md](docs/database-schema.md) for the full design.
 
 ### Agents
 - Candidate Analyis
@@ -45,6 +42,6 @@ This is an agentic AI solutions to search for, and analyse, jobs published on th
 
 ## Architecture
 - LangChain for the agentic harness
-- Postgresql for the database
+- Postgresql for the database. Provisioned through docker, managed by docker desktop
 - The agents will access the database through MCP
-- LangSmith for the observability
+- LangFuse for the observability. Provisioned through docker, managed by docker desktop

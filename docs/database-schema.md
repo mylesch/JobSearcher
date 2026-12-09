@@ -1,0 +1,181 @@
+# Database Schema
+
+PostgreSQL schema for JobSearcher. This is the durable store behind the
+"Database access" tool the agents use, and backs all four use cases in
+[CLAUDE.md](../CLAUDE.md): uploading candidate docs, agents finding jobs,
+users adding jobs manually, and users reviewing/giving feedback on jobs.
+
+Source of truth for the DDL is [`db/init/01_schema.sql`](../db/init/01_schema.sql),
+which this document describes. See [README.md](../README.md) for how to
+stand the database up.
+
+## Design notes
+
+- **One `jobs` row per real-world vacancy**, regardless of how many times or
+  channels it was found through. `job_sightings` records every time an agent
+  (re-)finds a job, so the Job Matcher Agent can dedupe by `dedupe_key`
+  (e.g. a normalized hash of title + company + URL) and decide whether a hit
+  is new or an update to something already persisted.
+- **`jobs.raw_data` is a JSONB catch-all** for whatever structured fields a
+  given source happens to return (CLAUDE.md calls this out as "a superset of
+  any structured data retrieved during web search"). The named columns cover
+  the fields every job needs regardless of source; `raw_data` avoids a schema
+  migration every time a new source returns one more field.
+- **Candidate docs/recommendations are modelled now even though phase 1 uses
+  a hardcoded CV and search term** (per CLAUDE.md), so the Research Agent's
+  recommendation is durable and jobs can be traced back to the
+  recommendation that produced them (`jobs.recommendation_id`).
+- **No agent/workflow execution log table.** LangFuse already owns
+  observability for agent runs; the database only stores durable domain
+  data, not execution traces.
+- **`processed_emails` is separate from `job_sightings`** because
+  `job_sightings` only ever gets a row when an email actually contained a
+  job link. Without a separate record, every email that *didn't* contain
+  one (most marketing/alert mail) would be re-fetched and re-analyzed by
+  the Email Job Ingest Agent on every single run, forever. `processed_emails`
+  records every message id the agent looked at, hit or not, so a run only
+  ever scans mail it hasn't seen before. It's backed up by a
+  `JobSearcher-Processed` Gmail label applied to the same messages, which
+  excludes them from the Gmail search itself (saving the fetch, not just
+  the analysis); the table is the durable fallback if that label is ever
+  missed or removed. See [README.md](../README.md) for how the Email Job
+  Ingest Agent's search itself works — a fixed, deterministic set of Gmail
+  queries rather than an agent deciding what to search for.
+
+## Entity overview
+
+```mermaid
+erDiagram
+    users ||--o{ candidate_documents : uploads
+    users ||--o{ candidate_recommendations : receives
+    users ||--o{ job_feedback : gives
+    candidate_recommendations ||--o{ jobs : drives
+    jobs ||--o{ job_sightings : "found via"
+    jobs ||--o{ job_feedback : "reviewed in"
+```
+
+## Tables
+
+### `users`
+The person(s) the system is finding jobs for. Single-user today, but modelled
+as a table since every other table hangs off a user.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `email` | `text` unique, not null | |
+| `display_name` | `text` | |
+| `created_at` | `timestamptz` | default `now()` |
+
+### `candidate_documents`
+Supporting docs a user uploads (CV, LinkedIn export, etc.) for the Candidate
+Analysis Agent. Use case 1.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `user_id` | `uuid` FK -> `users.id`, cascade delete | |
+| `doc_type` | `text` not null | e.g. `cv`, `linkedin`, `other` |
+| `title` | `text` | |
+| `content` | `text` not null | extracted text used by the agent |
+| `source_path` | `text` | original file path/URL, if any |
+| `uploaded_at` | `timestamptz` | default `now()` |
+
+### `candidate_recommendations`
+Output of the Candidate Analysis Agent: the job profile and location
+constraints passed to the Research Agent. Workflow step 1 -> 2.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `user_id` | `uuid` FK -> `users.id`, cascade delete | |
+| `target_roles` | `text` not null | e.g. "Solution Architect or Consultant" |
+| `location` | `text` | |
+| `radius_miles` | `int` | |
+| `include_remote` | `boolean` | default `true` |
+| `include_hybrid` | `boolean` | default `true` |
+| `notes` | `text` | agent's rationale, if any |
+| `generated_at` | `timestamptz` | default `now()` |
+
+### `jobs`
+The core table: one row per distinct vacancy, holding both the posting data
+and the Job Analysis Agent's output. Covers the fields CLAUDE.md's Database
+Schema section calls out (match score, location, overview, responsibilities,
+requirements, role class) plus dedupe/status/provenance fields needed to make
+the workflow (steps 2-4) actually work.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `recommendation_id` | `uuid` FK -> `candidate_recommendations.id`, nullable | null for manually-added jobs |
+| `dedupe_key` | `text` unique, not null | normalized hash the Job Matcher Agent uses to detect repeats |
+| `title` | `text` not null | |
+| `company` | `text` | |
+| `location` | `text` | |
+| `url` | `text` | |
+| `overview` | `text` | |
+| `responsibilities` | `text` | |
+| `requirements` | `text` | |
+| `role_class` | `role_class` enum | `internal` \| `vendor` \| `consultant` |
+| `match_score` | `numeric(5,2)` | 0-100, set by the Job Analysis Agent |
+| `match_rationale` | `text` | Job Analysis Agent's reasoning |
+| `status` | `job_status` enum | `new` \| `reviewed` \| `applied` \| `rejected` \| `archived`; default `new` |
+| `discovered_via` | `discovery_channel` enum | `web_search` \| `email` \| `manual`; first-seen channel |
+| `raw_data` | `jsonb` not null | default `{}`; catch-all for source-specific structured data |
+| `first_seen_at` | `timestamptz` | default `now()` |
+| `last_seen_at` | `timestamptz` | default `now()`; bumped on every re-sighting |
+| `analyzed_at` | `timestamptz` | nullable; last Job Analysis Agent run |
+| `created_at` / `updated_at` | `timestamptz` | `updated_at` auto-maintained by trigger |
+
+### `job_sightings`
+Provenance log: every time a job is (re-)found, regardless of channel. Lets
+the Job Matcher Agent (step 3) decide new-vs-seen and lets a job keep a full
+history of where it came from (e.g. found via Gmail, later also via web
+search).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `job_id` | `uuid` FK -> `jobs.id`, cascade delete | |
+| `channel` | `discovery_channel` enum | |
+| `source_ref` | `text` | URL, Gmail message/thread id, or null for manual |
+| `raw_payload` | `jsonb` | the raw hit as the agent returned it, pre-merge |
+| `seen_at` | `timestamptz` | default `now()` |
+
+### `job_feedback`
+User feedback on a job. Use case 3/4 ("reviews retrieved jobs and provides
+feedback").
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `job_id` | `uuid` FK -> `jobs.id`, cascade delete | |
+| `user_id` | `uuid` FK -> `users.id` | |
+| `feedback` | `text` not null | free-text note |
+| `rating` | `smallint` | nullable, e.g. -1/0/1 or 1-5 |
+| `created_at` | `timestamptz` | default `now()` |
+
+### `processed_emails`
+Every Gmail message id the Email Job Ingest Agent has examined, hit or not.
+Prevents re-fetching/re-analyzing the same email across sessions (see design
+note above). Not referenced by any other table -- it's a standalone dedupe
+record keyed on Gmail's own message id.
+
+| Column | Type | Notes |
+|---|---|---|
+| `message_id` | `text` PK | Gmail's own message id |
+| `processed_at` | `timestamptz` | default `now()` |
+
+## Enums
+
+- `role_class`: `internal`, `vendor`, `consultant`
+- `job_status`: `new`, `reviewed`, `applied`, `rejected`, `archived`
+- `discovery_channel`: `web_search`, `email`, `manual`
+
+## Future considerations
+
+- Once the schema is churning more often, move from the single init script
+  to a migration tool (e.g. Alembic) rather than hand-editing
+  `01_schema.sql` in place.
+- If candidate-to-job semantic matching is added later, consider `pgvector`
+  for embeddings rather than overloading `match_score`.

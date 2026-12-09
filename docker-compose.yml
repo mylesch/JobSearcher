@@ -1,0 +1,25 @@
+name: jobsearcher
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: jobsearcher-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobsearcher}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jobsearcher}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - jobsearcher_pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  jobsearcher_pgdata:
+    name: jobsearcher_pgdata

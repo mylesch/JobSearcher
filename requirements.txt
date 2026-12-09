@@ -1,4 +1,8 @@
+beautifulsoup4
 langchain
 langchain-anthropic
 langchain-tavily
+langchain-google-community[gmail]
+langfuse
+psycopg[binary]
 python-dotenv
