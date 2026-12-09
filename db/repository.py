@@ -372,6 +372,71 @@ def insert_job_feedback(
         }
 
 
+def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, title, company, location, url, overview, responsibilities,
+                   requirements, role_class, match_score, match_rationale, status,
+                   discovered_via, first_seen_at, last_seen_at, analyzed_at
+            FROM jobs
+            WHERE id = %s
+            """,
+            (job_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        job = {
+            "id": str(row[0]),
+            "title": row[1],
+            "company": row[2],
+            "location": row[3],
+            "url": row[4],
+            "overview": row[5],
+            "responsibilities": row[6],
+            "requirements": row[7],
+            "role_class": row[8],
+            "match_score": float(row[9]) if row[9] is not None else None,
+            "match_rationale": row[10],
+            "status": row[11],
+            "discovered_via": row[12],
+            "first_seen_at": row[13].isoformat(),
+            "last_seen_at": row[14].isoformat(),
+            "analyzed_at": row[15].isoformat() if row[15] else None,
+        }
+
+        cur.execute(
+            """
+            SELECT channel, source_ref, seen_at
+            FROM job_sightings
+            WHERE job_id = %s
+            ORDER BY seen_at DESC
+            """,
+            (job_id,),
+        )
+        job["sightings"] = [
+            {"channel": r[0], "source_ref": r[1], "seen_at": r[2].isoformat()}
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT id, feedback, rating, created_at
+            FROM job_feedback
+            WHERE job_id = %s
+            ORDER BY created_at
+            """,
+            (job_id,),
+        )
+        job["feedback"] = [
+            {"id": str(r[0]), "feedback": r[1], "rating": r[2], "created_at": r[3].isoformat()}
+            for r in cur.fetchall()
+        ]
+
+        return job
+
+
 def record_sighting(
     conn: psycopg.Connection,
     *,

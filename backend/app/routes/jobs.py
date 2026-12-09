@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from db.repository import (
     get_connection,
     get_current_user,
+    get_job_detail,
     insert_job_feedback,
     list_jobs,
     update_job_status,
@@ -51,6 +52,15 @@ def get_jobs(
             conn.rollback()
             raise HTTPException(status_code=400, detail="Invalid filter value") from exc
     return {"items": items, "has_more": has_more}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str) -> dict:
+    with get_connection() as conn:
+        job = get_job_detail(conn, job_id=job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
 
 
 @router.patch("/jobs/{job_id}/status")
