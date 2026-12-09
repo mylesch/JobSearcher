@@ -27,3 +27,21 @@ export async function postForm(path, formData) {
   const res = await request(path, { method: "POST", body: formData });
   return res.json();
 }
+
+export async function postJson(path, body) {
+  const res = await request(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+export async function patchJson(path, body) {
+  const res = await request(path, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}

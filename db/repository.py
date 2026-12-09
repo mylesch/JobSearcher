@@ -265,6 +265,113 @@ def get_latest_recommendation(conn: psycopg.Connection, *, user_id: str) -> dict
         }
 
 
+def list_jobs(
+    conn: psycopg.Connection,
+    *,
+    statuses: list[str] | None = None,
+    role_class: str | None = None,
+    min_match_score: float | None = None,
+    discovered_via: str | None = None,
+    search: str | None = None,
+    sort: str = "match_score",
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[dict], bool]:
+    """Job List page's feed. Returns (rows, has_more)."""
+    where = []
+    params: dict = {}
+
+    if statuses:
+        where.append("status = ANY(%(statuses)s)")
+        params["statuses"] = statuses
+    if role_class:
+        where.append("role_class = %(role_class)s")
+        params["role_class"] = role_class
+    if min_match_score is not None:
+        where.append("match_score >= %(min_match_score)s")
+        params["min_match_score"] = min_match_score
+    if discovered_via:
+        where.append("discovered_via = %(discovered_via)s")
+        params["discovered_via"] = discovered_via
+    if search:
+        where.append("(title ILIKE %(search)s OR company ILIKE %(search)s)")
+        params["search"] = f"%{search}%"
+
+    where_clause = f"WHERE {' AND '.join(where)}" if where else ""
+    order_column = "match_score" if sort == "match_score" else "first_seen_at"
+
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT id, title, company, location, match_score, status,
+                   discovered_via, first_seen_at
+            FROM jobs
+            {where_clause}
+            ORDER BY {order_column} DESC NULLS LAST, id
+            LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            {**params, "limit": limit + 1, "offset": offset},
+        )
+        rows = cur.fetchall()
+
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return (
+        [
+            {
+                "id": str(row[0]),
+                "title": row[1],
+                "company": row[2],
+                "location": row[3],
+                "match_score": float(row[4]) if row[4] is not None else None,
+                "status": row[5],
+                "discovered_via": row[6],
+                "first_seen_at": row[7].isoformat(),
+            }
+            for row in rows
+        ],
+        has_more,
+    )
+
+
+def update_job_status(conn: psycopg.Connection, *, job_id: str, status: str) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE jobs SET status = %s WHERE id = %s RETURNING id, status",
+            (status, job_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {"id": str(row[0]), "status": row[1]}
+
+
+def insert_job_feedback(
+    conn: psycopg.Connection,
+    *,
+    job_id: str,
+    user_id: str,
+    feedback: str,
+    rating: int | None = None,
+) -> dict:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO job_feedback (job_id, user_id, feedback, rating)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id, feedback, rating, created_at
+            """,
+            (job_id, user_id, feedback, rating),
+        )
+        row = cur.fetchone()
+        return {
+            "id": str(row[0]),
+            "feedback": row[1],
+            "rating": row[2],
+            "created_at": row[3].isoformat(),
+        }
+
+
 def record_sighting(
     conn: psycopg.Connection,
     *,
