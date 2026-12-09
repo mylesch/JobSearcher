@@ -1,6 +1,18 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getJson, patchJson, postJson } from "../api";
+import { PageShell } from "@/components/layout/PageShell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 const STATUSES = ["new", "reviewed", "applied", "rejected", "archived"];
 
@@ -77,149 +89,176 @@ export default function JobDetailPage() {
 
   if (error && !job) {
     return (
-      <div style={styles.page}>
-        <p style={styles.error}>Failed to load job: {error}</p>
-      </div>
+      <PageShell>
+        <p className="text-sm text-destructive">Failed to load job: {error}</p>
+      </PageShell>
     );
   }
 
   if (!job) {
     return (
-      <div style={styles.page}>
-        <p>Loading...</p>
-      </div>
+      <PageShell>
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      </PageShell>
     );
   }
 
   return (
-    <div style={styles.page}>
-      <nav style={styles.nav}>
-        <Link to="/">Job List</Link>
-      </nav>
-      {error && <p style={styles.error}>{error}</p>}
+    <PageShell>
+      <Link to="/" className="mb-4 inline-block text-sm text-muted-foreground hover:text-foreground">
+        &larr; Job List
+      </Link>
+      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
-      <h1>{job.title}</h1>
-      <p>
-        {job.company ?? "Unknown company"} &middot; {job.location ?? "Location unknown"}
-      </p>
-      {job.url && (
-        <p>
-          <a href={job.url} target="_blank" rel="noreferrer">
+      <div className="mb-6">
+        <h1 className="text-2xl font-semibold tracking-tight">{job.title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {job.company ?? "Unknown company"} &middot; {job.location ?? "Location unknown"}
+        </p>
+        {job.url && (
+          <a
+            href={job.url}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-1 inline-block text-sm text-primary underline-offset-2 hover:underline"
+          >
             View original posting
           </a>
-        </p>
-      )}
+        )}
+      </div>
 
-      <section style={styles.section}>
-        <label>
-          Status:{" "}
-          <select value={job.status} onChange={(e) => handleStatusChange(e.target.value)}>
-            {STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </label>
-        {rejecting && (
-          <div style={styles.inlinePanel}>
-            <strong>Why reject this job?</strong>{" "}
-            <input
-              type="text"
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              style={{ width: 300 }}
-            />
-            <button disabled={!rejectReason} onClick={confirmReject}>
-              Confirm reject
-            </button>
-            <button onClick={() => setRejecting(false)}>Cancel</button>
+      <Card className="mb-6">
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium">Status</span>
+            <Select value={job.status} onValueChange={handleStatusChange}>
+              <SelectTrigger size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUSES.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {s}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-        )}
-      </section>
+          {rejecting && (
+            <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3">
+              <strong className="text-sm">Why reject this job?</strong>
+              <Input
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                className="w-72"
+              />
+              <Button size="sm" disabled={!rejectReason} onClick={confirmReject}>
+                Confirm reject
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setRejecting(false)}>
+                Cancel
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-      <section style={styles.section}>
-        <h2>Match</h2>
-        <p>Score: {job.match_score ?? "Not yet analyzed"}</p>
-        <p>Role class: {job.role_class ?? "-"}</p>
-        {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
-      </section>
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle>Match</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-1 text-sm">
+          <p>Score: {job.match_score ?? "Not yet analyzed"}</p>
+          <p>Role class: {job.role_class ?? "-"}</p>
+          {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
+        </CardContent>
+      </Card>
 
-      <section style={styles.section}>
-        <h2>Overview</h2>
-        <p>{job.overview ?? "-"}</p>
-        {job.responsibilities && (
-          <>
-            <h3>Responsibilities</h3>
-            <p style={styles.pre}>{job.responsibilities}</p>
-          </>
-        )}
-        {job.requirements && (
-          <>
-            <h3>Requirements</h3>
-            <p style={styles.pre}>{job.requirements}</p>
-          </>
-        )}
-      </section>
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle>Overview</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <p>{job.overview ?? "-"}</p>
+          {job.responsibilities && (
+            <div>
+              <h3 className="mb-1 font-medium">Responsibilities</h3>
+              <p className="whitespace-pre-wrap">{job.responsibilities}</p>
+            </div>
+          )}
+          {job.requirements && (
+            <div>
+              <h3 className="mb-1 font-medium">Requirements</h3>
+              <p className="whitespace-pre-wrap">{job.requirements}</p>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-      <section style={styles.section}>
-        <h2>Found via</h2>
-        <ul>
-          {job.sightings.map((s, i) => (
-            <li key={i}>
-              {s.channel} &mdash; {new Date(s.seen_at).toLocaleString()}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section style={styles.section}>
-        <h2>Feedback</h2>
-        {job.feedback.length === 0 ? (
-          <p>No feedback yet.</p>
-        ) : (
-          <ul>
-            {job.feedback.map((f) => (
-              <li key={f.id}>
-                {new Date(f.created_at).toLocaleString()}
-                {f.rating != null ? ` (rating: ${f.rating})` : ""} &mdash; {f.feedback}
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle>Found via</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ul className="space-y-1 text-sm">
+            {job.sightings.map((s, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <Badge variant="secondary">{s.channel}</Badge>
+                {s.source_dated_at && (
+                  <span>dated {new Date(s.source_dated_at).toLocaleString()}</span>
+                )}
+                <span className="text-muted-foreground">
+                  retrieved {new Date(s.seen_at).toLocaleString()}
+                </span>
               </li>
             ))}
           </ul>
-        )}
+        </CardContent>
+      </Card>
 
-        <div style={styles.form}>
-          <input
-            type="text"
-            placeholder="New feedback"
-            value={feedbackText}
-            onChange={(e) => setFeedbackText(e.target.value)}
-            style={{ width: 300 }}
-          />
-          <input
-            type="number"
-            min="1"
-            max="5"
-            placeholder="Rating (1-5)"
-            value={feedbackRating}
-            onChange={(e) => setFeedbackRating(e.target.value)}
-            style={{ width: 120 }}
-          />
-          <button disabled={!feedbackText || savingFeedback} onClick={submitFeedback}>
-            {savingFeedback ? "Saving..." : "Add feedback"}
-          </button>
-        </div>
-      </section>
-    </div>
+      <Card>
+        <CardHeader>
+          <CardTitle>Feedback</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {job.feedback.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No feedback yet.</p>
+          ) : (
+            <ul className="mb-4 space-y-2 text-sm">
+              {job.feedback.map((f) => (
+                <li key={f.id}>
+                  <span className="text-muted-foreground">
+                    {new Date(f.created_at).toLocaleString()}
+                    {f.rating != null ? ` (rating: ${f.rating})` : ""}
+                  </span>{" "}
+                  &mdash; {f.feedback}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="flex items-center gap-2">
+            <Input
+              placeholder="New feedback"
+              value={feedbackText}
+              onChange={(e) => setFeedbackText(e.target.value)}
+              className="w-72"
+            />
+            <Input
+              type="number"
+              min="1"
+              max="5"
+              placeholder="Rating (1-5)"
+              value={feedbackRating}
+              onChange={(e) => setFeedbackRating(e.target.value)}
+              className="w-32"
+            />
+            <Button disabled={!feedbackText || savingFeedback} onClick={submitFeedback}>
+              {savingFeedback ? "Saving..." : "Add feedback"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </PageShell>
   );
 }
-
-const styles = {
-  page: { fontFamily: "sans-serif", padding: "2rem", maxWidth: 800 },
-  nav: { marginBottom: "1rem" },
-  section: { marginBottom: "2rem" },
-  inlinePanel: { background: "#f5f5f5", padding: "0.5rem", marginTop: "0.5rem" },
-  form: { display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "1rem" },
-  pre: { whiteSpace: "pre-wrap" },
-  error: { color: "crimson" },
-};

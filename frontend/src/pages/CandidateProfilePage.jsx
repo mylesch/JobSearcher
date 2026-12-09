@@ -1,6 +1,25 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { API_URL, getJson, postForm, putJson } from "../api";
+import { PageShell } from "@/components/layout/PageShell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 const DOC_TYPES = [
   { value: "cv", label: "CV" },
@@ -16,6 +35,7 @@ export default function CandidateProfilePage() {
   const [title, setTitle] = useState("");
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [fileInputKey, setFileInputKey] = useState(0);
 
   const [instructions, setInstructions] = useState("");
   const [savingInstructions, setSavingInstructions] = useState(false);
@@ -47,7 +67,7 @@ export default function CandidateProfilePage() {
       await postForm("/api/candidate-documents", formData);
       setTitle("");
       setFile(null);
-      e.target.reset();
+      setFileInputKey((k) => k + 1);
       await loadProfile();
     } catch (err) {
       setError(err.message);
@@ -70,131 +90,144 @@ export default function CandidateProfilePage() {
 
   if (error && !profile) {
     return (
-      <div style={styles.page}>
-        <p style={styles.error}>Failed to load profile: {error}</p>
-      </div>
+      <PageShell>
+        <p className="text-sm text-destructive">Failed to load profile: {error}</p>
+      </PageShell>
     );
   }
 
   if (!profile) {
     return (
-      <div style={styles.page}>
-        <p>Loading...</p>
-      </div>
+      <PageShell>
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      </PageShell>
     );
   }
 
   const { documents, recommendation } = profile;
 
   return (
-    <div style={styles.page}>
-      <nav style={styles.nav}>
-        <Link to="/">Job List</Link>
-      </nav>
-      <h1>Candidate Profile</h1>
-      {error && <p style={styles.error}>{error}</p>}
+    <PageShell>
+      <h1 className="mb-6 text-2xl font-semibold tracking-tight">Candidate Profile</h1>
+      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
-      <section style={styles.section}>
-        <h2>Documents</h2>
-        {documents.length === 0 ? (
-          <p>No documents uploaded yet.</p>
-        ) : (
-          <table style={styles.table}>
-            <thead>
-              <tr>
-                <th>Type</th>
-                <th>Title</th>
-                <th>File</th>
-                <th>Uploaded</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {documents.map((doc) => (
-                <tr key={doc.id}>
-                  <td>{doc.doc_type}</td>
-                  <td>{doc.title ?? "-"}</td>
-                  <td>{doc.file_name ?? "-"}</td>
-                  <td>{new Date(doc.uploaded_at).toLocaleString()}</td>
-                  <td>
-                    {doc.file_name && (
-                      <a href={`${API_URL}/api/candidate-documents/${doc.id}/download`}>
-                        Download
-                      </a>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+      <div className="flex max-w-3xl flex-col gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Documents</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {documents.length === 0 ? (
+              <p className="mb-4 text-sm text-muted-foreground">No documents uploaded yet.</p>
+            ) : (
+              <Table className="mb-4">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Title</TableHead>
+                    <TableHead>File</TableHead>
+                    <TableHead>Uploaded</TableHead>
+                    <TableHead></TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {documents.map((doc) => (
+                    <TableRow key={doc.id}>
+                      <TableCell>{doc.doc_type}</TableCell>
+                      <TableCell>{doc.title ?? "-"}</TableCell>
+                      <TableCell>{doc.file_name ?? "-"}</TableCell>
+                      <TableCell>{new Date(doc.uploaded_at).toLocaleString()}</TableCell>
+                      <TableCell>
+                        {doc.file_name && (
+                          <a
+                            href={`${API_URL}/api/candidate-documents/${doc.id}/download`}
+                            className="text-primary underline-offset-2 hover:underline"
+                          >
+                            Download
+                          </a>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
 
-        <form onSubmit={handleUpload} style={styles.form}>
-          <select value={docType} onChange={(e) => setDocType(e.target.value)}>
-            {DOC_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            placeholder="Title (optional)"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-          <input
-            type="file"
-            accept=".pdf,.docx,.txt"
-            onChange={(e) => setFile(e.target.files[0] ?? null)}
-          />
-          <button type="submit" disabled={!file || uploading}>
-            {uploading ? "Uploading..." : "Upload"}
-          </button>
-        </form>
-      </section>
+            <form onSubmit={handleUpload} className="flex items-center gap-2">
+              <Select value={docType} onValueChange={setDocType}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DOC_TYPES.map((t) => (
+                    <SelectItem key={t.value} value={t.value}>
+                      {t.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Input
+                type="text"
+                placeholder="Title (optional)"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-48"
+              />
+              <Input
+                key={fileInputKey}
+                type="file"
+                accept=".pdf,.docx,.txt"
+                onChange={(e) => setFile(e.target.files[0] ?? null)}
+                className="flex-1"
+              />
+              <Button type="submit" disabled={!file || uploading}>
+                {uploading ? "Uploading..." : "Upload"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
-      <section style={styles.section}>
-        <h2>Instructions for the Candidate Analysis Agent</h2>
-        <textarea
-          rows={5}
-          style={styles.textarea}
-          value={instructions}
-          onChange={(e) => setInstructions(e.target.value)}
-        />
-        <div>
-          <button onClick={handleSaveInstructions} disabled={savingInstructions}>
-            {savingInstructions ? "Saving..." : "Save"}
-          </button>
-        </div>
-      </section>
+        <Card>
+          <CardHeader>
+            <CardTitle>Instructions for the Candidate Analysis Agent</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <Textarea
+              rows={5}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+            />
+            <div>
+              <Button onClick={handleSaveInstructions} disabled={savingInstructions}>
+                {savingInstructions ? "Saving..." : "Save"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
 
-      <section style={styles.section}>
-        <h2>Latest Recommendation</h2>
-        {recommendation ? (
-          <ul>
-            <li>Target roles: {recommendation.target_roles}</li>
-            <li>Location: {recommendation.location ?? "-"}</li>
-            <li>Notes: {recommendation.notes ?? "-"}</li>
-            <li>Generated: {new Date(recommendation.generated_at).toLocaleString()}</li>
-          </ul>
-        ) : (
-          <p>No recommendation yet.</p>
-        )}
-        <button disabled title="Candidate Analysis Agent isn't implemented yet">
-          Regenerate recommendation
-        </button>
-      </section>
-    </div>
+        <Card>
+          <CardHeader>
+            <CardTitle>Latest Recommendation</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {recommendation ? (
+              <ul className="space-y-1 text-sm">
+                <li>Target roles: {recommendation.target_roles}</li>
+                <li>Location: {recommendation.location ?? "-"}</li>
+                <li>Notes: {recommendation.notes ?? "-"}</li>
+                <li>Generated: {new Date(recommendation.generated_at).toLocaleString()}</li>
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No recommendation yet.</p>
+            )}
+            <div>
+              <Button disabled title="Candidate Analysis Agent isn't implemented yet">
+                Regenerate recommendation
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </PageShell>
   );
 }
-
-const styles = {
-  page: { fontFamily: "sans-serif", padding: "2rem", maxWidth: 800 },
-  nav: { marginBottom: "1rem" },
-  section: { marginBottom: "2rem" },
-  table: { borderCollapse: "collapse", width: "100%", marginBottom: "1rem" },
-  form: { display: "flex", gap: "0.5rem", alignItems: "center" },
-  textarea: { width: "100%", fontFamily: "inherit" },
-  error: { color: "crimson" },
-};

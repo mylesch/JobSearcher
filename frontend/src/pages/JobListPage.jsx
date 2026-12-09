@@ -1,6 +1,26 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { getJson, patchJson, postJson } from "../api";
+import { PageShell } from "@/components/layout/PageShell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 const STATUSES = ["new", "reviewed", "applied", "rejected", "archived"];
 const ROLE_CLASSES = ["internal", "vendor", "consultant"];
@@ -11,9 +31,9 @@ export default function JobListPage() {
   const navigate = useNavigate();
 
   const [statusFilter, setStatusFilter] = useState([]);
-  const [roleClass, setRoleClass] = useState("");
+  const [roleClass, setRoleClass] = useState("all");
   const [minMatchScore, setMinMatchScore] = useState("");
-  const [discoveredVia, setDiscoveredVia] = useState("");
+  const [discoveredVia, setDiscoveredVia] = useState("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("match_score");
 
@@ -34,9 +54,9 @@ export default function JobListPage() {
   function buildQuery(offset) {
     const params = new URLSearchParams();
     statusFilter.forEach((s) => params.append("status", s));
-    if (roleClass) params.set("role_class", roleClass);
+    if (roleClass !== "all") params.set("role_class", roleClass);
     if (minMatchScore) params.set("min_match_score", minMatchScore);
-    if (discoveredVia) params.set("discovered_via", discoveredVia);
+    if (discoveredVia !== "all") params.set("discovered_via", discoveredVia);
     if (search) params.set("search", search);
     params.set("sort", sort);
     params.set("limit", String(PAGE_SIZE));
@@ -60,7 +80,6 @@ export default function JobListPage() {
     [statusFilter, roleClass, minMatchScore, discoveredVia, search, sort]
   );
 
-  // Refetch from the top whenever a filter/sort changes (debounced for the free-text search box).
   useEffect(() => {
     const id = setTimeout(() => loadPage(0, { append: false }), search ? 300 : 0);
     return () => clearTimeout(id);
@@ -132,172 +151,202 @@ export default function JobListPage() {
   }
 
   return (
-    <div style={styles.page}>
-      <nav style={styles.nav}>
-        <Link to="/add-jobs">Add jobs</Link>
-        <Link to="/candidate-profile">Candidate Profile</Link>
-      </nav>
-      <h1>Jobs</h1>
-      {error && <p style={styles.error}>{error}</p>}
+    <PageShell>
+      <div className="mb-6 flex items-center justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight">Jobs</h1>
+        <Button onClick={() => navigate("/add-jobs")}>Add jobs</Button>
+      </div>
 
-      <div style={styles.filters}>
-        <div>
+      {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+
+      <div className="mb-6 flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4">
+        <div className="flex flex-wrap gap-3">
           {STATUSES.map((s) => (
-            <label key={s} style={styles.checkboxLabel}>
-              <input
-                type="checkbox"
+            <label key={s} className="flex items-center gap-1.5 text-sm">
+              <Checkbox
                 checked={statusFilter.includes(s)}
-                onChange={() => toggleStatusFilter(s)}
+                onCheckedChange={() => toggleStatusFilter(s)}
               />
               {s}
             </label>
           ))}
         </div>
-        <select value={roleClass} onChange={(e) => setRoleClass(e.target.value)}>
-          <option value="">Any role class</option>
-          {ROLE_CLASSES.map((r) => (
-            <option key={r} value={r}>
-              {r}
-            </option>
-          ))}
-        </select>
-        <select value={discoveredVia} onChange={(e) => setDiscoveredVia(e.target.value)}>
-          <option value="">Any channel</option>
-          {DISCOVERY_CHANNELS.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-        <input
+
+        <Select value={roleClass} onValueChange={setRoleClass}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Any role class</SelectItem>
+            {ROLE_CLASSES.map((r) => (
+              <SelectItem key={r} value={r}>
+                {r}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select value={discoveredVia} onValueChange={setDiscoveredVia}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Any channel</SelectItem>
+            {DISCOVERY_CHANNELS.map((c) => (
+              <SelectItem key={c} value={c}>
+                {c}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Input
           type="number"
           placeholder="Min match score"
           value={minMatchScore}
           onChange={(e) => setMinMatchScore(e.target.value)}
-          style={{ width: 120 }}
+          className="w-36"
         />
-        <input
+        <Input
           type="text"
           placeholder="Search title/company"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          className="w-56"
         />
-        <select value={sort} onChange={(e) => setSort(e.target.value)}>
-          <option value="match_score">Sort: match score</option>
-          <option value="first_seen_at">Sort: first seen</option>
-        </select>
+
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="match_score">Sort: match score</SelectItem>
+            <SelectItem value="first_seen_at">Sort: first seen</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
-      <table style={styles.table}>
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Company</th>
-            <th>Location</th>
-            <th>Match</th>
-            <th>Status</th>
-            <th>Via</th>
-            <th>First seen</th>
-            <th>Feedback</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <Fragment key={job.id}>
-              <tr>
-                <td>
-                  <a href={`/jobs/${job.id}`} onClick={(e) => { e.preventDefault(); navigate(`/jobs/${job.id}`); }}>
+      <div className="overflow-x-auto rounded-lg border bg-card">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Title</TableHead>
+              <TableHead>Company</TableHead>
+              <TableHead>Location</TableHead>
+              <TableHead>Match</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Via</TableHead>
+              <TableHead>First seen</TableHead>
+              <TableHead>Feedback</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {jobs.map((job) => (
+              <Fragment key={job.id}>
+                <TableRow className="cursor-pointer" onClick={() => navigate(`/jobs/${job.id}`)}>
+                  <TableCell
+                    className="max-w-xs truncate font-medium text-foreground underline-offset-2 hover:underline"
+                    title={job.title}
+                  >
                     {job.title}
-                  </a>
-                </td>
-                <td>{job.company ?? "-"}</td>
-                <td>{job.location ?? "-"}</td>
-                <td>{job.match_score ?? "-"}</td>
-                <td>
-                  <select
-                    value={job.status}
-                    onChange={(e) => handleStatusChange(job, e.target.value)}
-                  >
-                    {STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>{job.discovered_via}</td>
-                <td>{new Date(job.first_seen_at).toLocaleDateString()}</td>
-                <td>
-                  <button
-                    onClick={() =>
-                      setFeedbackOpenId(feedbackOpenId === job.id ? null : job.id)
-                    }
-                  >
-                    + Feedback
-                  </button>
-                </td>
-              </tr>
-              {rejectingId === job.id && (
-                <tr>
-                  <td colSpan={8} style={styles.inlinePanel}>
-                    <strong>Why reject this job?</strong>{" "}
-                    <input
-                      type="text"
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      style={{ width: 300 }}
-                    />
-                    <button disabled={!rejectReason} onClick={() => confirmReject(job)}>
-                      Confirm reject
-                    </button>
-                    <button onClick={() => setRejectingId(null)}>Cancel</button>
-                  </td>
-                </tr>
-              )}
-              {feedbackOpenId === job.id && (
-                <tr>
-                  <td colSpan={8} style={styles.inlinePanel}>
-                    <input
-                      type="text"
-                      placeholder="Feedback"
-                      value={feedbackText}
-                      onChange={(e) => setFeedbackText(e.target.value)}
-                      style={{ width: 300 }}
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      max="5"
-                      placeholder="Rating (1-5)"
-                      value={feedbackRating}
-                      onChange={(e) => setFeedbackRating(e.target.value)}
-                      style={{ width: 100 }}
-                    />
-                    <button disabled={!feedbackText} onClick={() => submitFeedback(job)}>
-                      Save
-                    </button>
-                    <button onClick={() => setFeedbackOpenId(null)}>Cancel</button>
-                  </td>
-                </tr>
-              )}
-            </Fragment>
-          ))}
-        </tbody>
-      </table>
+                  </TableCell>
+                  <TableCell className="max-w-[10rem] truncate" title={job.company ?? undefined}>
+                    {job.company ?? "-"}
+                  </TableCell>
+                  <TableCell className="max-w-[10rem] truncate" title={job.location ?? undefined}>
+                    {job.location ?? "-"}
+                  </TableCell>
+                  <TableCell>{job.match_score ?? "-"}</TableCell>
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <Select value={job.status} onValueChange={(v) => handleStatusChange(job, v)}>
+                      <SelectTrigger size="sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {STATUSES.map((s) => (
+                          <SelectItem key={s} value={s}>
+                            {s}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="secondary">{job.discovered_via}</Badge>
+                  </TableCell>
+                  <TableCell>{new Date(job.first_seen_at).toLocaleDateString()}</TableCell>
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setFeedbackOpenId(feedbackOpenId === job.id ? null : job.id)}
+                    >
+                      + Feedback
+                    </Button>
+                  </TableCell>
+                </TableRow>
 
-      <div ref={sentinelRef} style={{ height: 1 }} />
-      {loading && <p>Loading...</p>}
-      {!loading && jobs.length === 0 && <p>No jobs match these filters.</p>}
-    </div>
+                {rejectingId === job.id && (
+                  <TableRow>
+                    <TableCell colSpan={8} className="bg-muted/50">
+                      <div className="flex items-center gap-2 py-1">
+                        <strong className="text-sm">Why reject this job?</strong>
+                        <Input
+                          value={rejectReason}
+                          onChange={(e) => setRejectReason(e.target.value)}
+                          className="w-72"
+                        />
+                        <Button size="sm" disabled={!rejectReason} onClick={() => confirmReject(job)}>
+                          Confirm reject
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setRejectingId(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                )}
+
+                {feedbackOpenId === job.id && (
+                  <TableRow>
+                    <TableCell colSpan={8} className="bg-muted/50">
+                      <div className="flex items-center gap-2 py-1">
+                        <Input
+                          placeholder="Feedback"
+                          value={feedbackText}
+                          onChange={(e) => setFeedbackText(e.target.value)}
+                          className="w-72"
+                        />
+                        <Input
+                          type="number"
+                          min="1"
+                          max="5"
+                          placeholder="Rating (1-5)"
+                          value={feedbackRating}
+                          onChange={(e) => setFeedbackRating(e.target.value)}
+                          className="w-28"
+                        />
+                        <Button size="sm" disabled={!feedbackText} onClick={() => submitFeedback(job)}>
+                          Save
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setFeedbackOpenId(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+
+      <div ref={sentinelRef} className="h-1" />
+      {loading && <p className="py-4 text-sm text-muted-foreground">Loading...</p>}
+      {!loading && jobs.length === 0 && (
+        <p className="py-4 text-sm text-muted-foreground">No jobs match these filters.</p>
+      )}
+    </PageShell>
   );
 }
-
-const styles = {
-  page: { fontFamily: "sans-serif", padding: "2rem" },
-  nav: { marginBottom: "1rem", display: "flex", gap: "1rem" },
-  filters: { display: "flex", gap: "1rem", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap" },
-  checkboxLabel: { marginRight: "0.75rem" },
-  table: { borderCollapse: "collapse", width: "100%" },
-  inlinePanel: { background: "#f5f5f5", padding: "0.5rem" },
-  error: { color: "crimson" },
-};
