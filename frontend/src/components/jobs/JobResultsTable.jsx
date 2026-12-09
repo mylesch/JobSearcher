@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { patchJson, postJson } from "../../api";
+import { matchScoreClass, statusDotClass } from "@/lib/jobVisuals";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -84,7 +85,7 @@ export function JobResultsTable({ jobs, onJobUpdate, emptyMessage = "No jobs." }
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
+    <div className="overflow-x-auto rounded-lg border bg-card shadow-sm">
       {error && <p className="px-4 pt-3 text-sm text-destructive">{error}</p>}
       <Table>
         <TableHeader>
@@ -115,20 +116,28 @@ export function JobResultsTable({ jobs, onJobUpdate, emptyMessage = "No jobs." }
                 <TableCell className="max-w-[10rem] truncate" title={job.location ?? undefined}>
                   {job.location ?? "-"}
                 </TableCell>
-                <TableCell>{job.match_score ?? "-"}</TableCell>
+                <TableCell className={matchScoreClass(job.match_score)}>
+                  {job.match_score ?? "-"}
+                </TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>
-                  <Select value={job.status} onValueChange={(v) => handleStatusChange(job, v)}>
-                    <SelectTrigger size="sm">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {STATUSES.map((s) => (
-                        <SelectItem key={s} value={s}>
-                          {s}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${statusDotClass(job.status)}`}
+                      aria-hidden="true"
+                    />
+                    <Select value={job.status} onValueChange={(v) => handleStatusChange(job, v)}>
+                      <SelectTrigger size="sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {STATUSES.map((s) => (
+                          <SelectItem key={s} value={s}>
+                            {s}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </TableCell>
                 <TableCell>
                   <Badge variant="secondary">{job.discovered_via}</Badge>

@@ -8,8 +8,12 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/80",
+        // Secondary/"add more" actions (e.g. "+ Add search", "+ Feedback") --
+        // same solid-fill treatment as the primary button, just teal instead
+        // of blue, so the two read as clearly different kinds of action
+        // rather than one being a paler version of the other.
         outline:
-          "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+          "border-transparent bg-teal-600 text-white hover:bg-teal-600/80 dark:bg-teal-500 dark:hover:bg-teal-500/80",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:

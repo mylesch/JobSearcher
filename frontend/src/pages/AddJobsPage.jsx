@@ -3,7 +3,7 @@ import { getJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { JobResultsTable } from "@/components/jobs/JobResultsTable";
 import { cn } from "cn";
 
@@ -13,19 +13,30 @@ const TABS = [
   { value: "web_search", label: "Search the Web" },
 ];
 
+const TAB_NOTES = {
+  manual: "Paste the URL of a single job posting. It's added and analyzed immediately -- no background run, no searches needed.",
+  email_check:
+    "Runs each search below, verbatim, against your Gmail inbox, and adds any genuine job postings it finds. Already-processed emails aren't re-scanned.",
+  web_search:
+    "Runs each search below, verbatim, on the web, and adds any genuine job postings it finds among the results.",
+};
+
+// Segmented control: tabs sit on a muted track, the active one rendered as
+// a raised card-colored pill, like an iOS toggle -- reads clearly as one
+// control for switching between the three actions below it.
 function TabBar({ active, onChange }) {
   return (
-    <div className="mb-6 flex gap-1 border-b">
+    <div className="mb-6 inline-flex gap-1 rounded-lg bg-muted p-1">
       {TABS.map((tab) => (
         <button
           key={tab.value}
           type="button"
           onClick={() => onChange(tab.value)}
           className={cn(
-            "-mb-px border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+            "rounded-md px-3 py-1.5 text-sm transition-all",
             active === tab.value
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground"
+              ? "bg-card font-medium text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
           )}
         >
           {tab.label}
@@ -151,9 +162,10 @@ function KeywordSearchTab({ runType, suggestedKeywords }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <Card className="max-w-2xl">
+      <Card>
         <CardHeader>
           <CardTitle>{TABS.find((t) => t.value === runType)?.label}</CardTitle>
+          <CardDescription>{TAB_NOTES[runType]}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <KeywordEditor keywords={keywords} onChange={setKeywords} disabled={isRunning} />
@@ -224,6 +236,7 @@ function ManualUrlTab() {
       <Card className="max-w-2xl">
         <CardHeader>
           <CardTitle>Manual URL</CardTitle>
+          <CardDescription>{TAB_NOTES.manual}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex gap-2">

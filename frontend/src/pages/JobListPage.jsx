@@ -102,7 +102,7 @@ export default function JobListPage() {
 
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
-      <div className="mb-6 flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4">
+      <div className="mb-6 flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4 shadow-sm">
         <div className="flex flex-wrap gap-3">
           {STATUSES.map((s) => (
             <label key={s} className="flex items-center gap-1.5 text-sm">

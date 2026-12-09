@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getJson, patchJson, postJson } from "../api";
+import { matchScoreClass, statusDotClass } from "@/lib/jobVisuals";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -131,6 +132,7 @@ export default function JobDetailPage() {
         <CardContent className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">Status</span>
+            <span className={`size-2 shrink-0 rounded-full ${statusDotClass(job.status)}`} aria-hidden="true" />
             <Select value={job.status} onValueChange={handleStatusChange}>
               <SelectTrigger size="sm">
                 <SelectValue />
@@ -168,7 +170,9 @@ export default function JobDetailPage() {
           <CardTitle>Match</CardTitle>
         </CardHeader>
         <CardContent className="space-y-1 text-sm">
-          <p>Score: {job.match_score ?? "Not yet analyzed"}</p>
+          <p>
+            Score: <span className={matchScoreClass(job.match_score)}>{job.match_score ?? "Not yet analyzed"}</span>
+          </p>
           <p>Role class: {job.role_class ?? "-"}</p>
           {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
         </CardContent>
