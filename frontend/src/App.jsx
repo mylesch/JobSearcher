@@ -1,21 +1,12 @@
-import { useEffect, useState } from "react";
-
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+import { Route, Routes } from "react-router-dom";
+import JobListPage from "./pages/JobListPage.jsx";
+import CandidateProfilePage from "./pages/CandidateProfilePage.jsx";
 
 export default function App() {
-  const [backendStatus, setBackendStatus] = useState("checking...");
-
-  useEffect(() => {
-    fetch(`${API_URL}/api/health`)
-      .then((res) => res.json())
-      .then((data) => setBackendStatus(data.status ?? "unknown"))
-      .catch(() => setBackendStatus("unreachable"));
-  }, []);
-
   return (
-    <div style={{ fontFamily: "sans-serif", padding: "2rem" }}>
-      <h1>Hello, JobSearcher!</h1>
-      <p>Backend status: {backendStatus}</p>
-    </div>
+    <Routes>
+      <Route path="/" element={<JobListPage />} />
+      <Route path="/candidate-profile" element={<CandidateProfilePage />} />
+    </Routes>
   );
 }

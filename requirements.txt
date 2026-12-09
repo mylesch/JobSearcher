@@ -1,5 +1,8 @@
 beautifulsoup4
 fastapi
+python-docx
+python-multipart
+pypdf
 uvicorn[standard]
 langchain
 langchain-anthropic

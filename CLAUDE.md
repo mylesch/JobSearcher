@@ -33,11 +33,15 @@ This is an agentic AI solutions to search for, store, and analyse, job opennings
 ## Database Schema
 See [docs/database-schema.md](docs/database-schema.md) for the full design.
 
+## UI Design
+See [docs/ui-design.md](docs/ui-design.md) for the full design.
+
 ### Agents
 - Candidate Analyis
 - Research
 - Job Matcher
 - Job Analysis
+
 
 
 ## Architecture

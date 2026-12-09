@@ -142,6 +142,129 @@ def record_processed_emails(conn: psycopg.Connection, message_ids: Iterable[str]
         )
 
 
+def get_current_user(conn: psycopg.Connection) -> dict | None:
+    """The single seeded user (see db/init/02_seed.sql) -- no auth/multi-user yet."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, display_name, analysis_instructions
+            FROM users
+            ORDER BY created_at
+            LIMIT 1
+            """
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "id": str(row[0]),
+            "email": row[1],
+            "display_name": row[2],
+            "analysis_instructions": row[3],
+        }
+
+
+def update_analysis_instructions(conn: psycopg.Connection, *, user_id: str, instructions: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE users SET analysis_instructions = %s WHERE id = %s",
+            (instructions, user_id),
+        )
+
+
+def list_candidate_documents(conn: psycopg.Connection, *, user_id: str) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, doc_type, title, file_name, mime_type, source_url, uploaded_at
+            FROM candidate_documents
+            WHERE user_id = %s
+            ORDER BY uploaded_at DESC
+            """,
+            (user_id,),
+        )
+        return [
+            {
+                "id": str(row[0]),
+                "doc_type": row[1],
+                "title": row[2],
+                "file_name": row[3],
+                "mime_type": row[4],
+                "source_url": row[5],
+                "uploaded_at": row[6].isoformat(),
+            }
+            for row in cur.fetchall()
+        ]
+
+
+def insert_candidate_document(
+    conn: psycopg.Connection,
+    *,
+    user_id: str,
+    doc_type: str,
+    title: str | None,
+    content: str,
+    file_name: str | None,
+    mime_type: str | None,
+    file_data: bytes | None,
+) -> str:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO candidate_documents (
+                user_id, doc_type, title, content, file_name, mime_type, file_data
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (user_id, doc_type, title, content, file_name, mime_type, file_data),
+        )
+        return str(cur.fetchone()[0])
+
+
+def get_candidate_document_file(conn: psycopg.Connection, *, document_id: str) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT file_name, mime_type, file_data
+            FROM candidate_documents
+            WHERE id = %s
+            """,
+            (document_id,),
+        )
+        row = cur.fetchone()
+        if row is None or row[2] is None:
+            return None
+        return {"file_name": row[0], "mime_type": row[1], "file_data": bytes(row[2])}
+
+
+def get_latest_recommendation(conn: psycopg.Connection, *, user_id: str) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT target_roles, location, radius_miles, include_remote, include_hybrid,
+                   notes, generated_at
+            FROM candidate_recommendations
+            WHERE user_id = %s
+            ORDER BY generated_at DESC
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "target_roles": row[0],
+            "location": row[1],
+            "radius_miles": row[2],
+            "include_remote": row[3],
+            "include_hybrid": row[4],
+            "notes": row[5],
+            "generated_at": row[6].isoformat(),
+        }
+
+
 def record_sighting(
     conn: psycopg.Connection,
     *,

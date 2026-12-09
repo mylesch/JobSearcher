@@ -8,6 +8,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TYPE role_class AS ENUM ('internal', 'vendor', 'consultant');
 CREATE TYPE job_status AS ENUM ('new', 'reviewed', 'applied', 'rejected', 'archived');
 CREATE TYPE discovery_channel AS ENUM ('web_search', 'email', 'manual');
+CREATE TYPE agent_run_type AS ENUM ('email_check', 'web_search', 'candidate_analysis');
+CREATE TYPE agent_run_status AS ENUM ('running', 'done', 'failed');
 
 CREATE FUNCTION set_updated_at() RETURNS trigger AS $$
 BEGIN
@@ -20,6 +22,7 @@ CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email TEXT NOT NULL UNIQUE,
     display_name TEXT,
+    analysis_instructions TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -29,7 +32,10 @@ CREATE TABLE candidate_documents (
     doc_type TEXT NOT NULL,
     title TEXT,
     content TEXT NOT NULL,
-    source_path TEXT,
+    file_name TEXT,
+    mime_type TEXT,
+    file_data BYTEA,
+    source_url TEXT,
     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -115,3 +121,24 @@ CREATE TABLE processed_emails (
     message_id TEXT PRIMARY KEY,
     processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Background-triggered agent runs started from the UI (Check Emails,
+-- Search the Web, later Regenerate recommendation). A thin UI-facing
+-- status record, not an execution trace -- see docs/database-schema.md.
+CREATE TABLE agent_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    run_type agent_run_type NOT NULL,
+    status agent_run_status NOT NULL DEFAULT 'running',
+    result_summary JSONB,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+
+CREATE INDEX idx_agent_runs_user_type_started
+    ON agent_runs(user_id, run_type, started_at DESC);
+
+-- At most one in-flight run per (user, run_type) at a time.
+CREATE UNIQUE INDEX idx_agent_runs_one_active_per_type
+    ON agent_runs(user_id, run_type)
+    WHERE status = 'running';
