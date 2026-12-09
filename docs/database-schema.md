@@ -68,6 +68,15 @@ stand the database up.
   query or keyword starts, and `agent_runs.progress` is updated alongside.
   A crash or exhausted retry partway through only loses the in-flight
   batch, not every query/keyword already completed in that run.
+- **A run's results distinguish genuinely new jobs from re-sighted
+  duplicates without a stored flag.** `list_jobs_for_agent_run` derives
+  this per job (`is_new`) by comparing `jobs.first_seen_at` to the
+  `seen_at` of that job's sighting from this run: Postgres' `now()` is
+  stable for a whole transaction, and `upsert_job`/`record_sighting` run
+  in the same transaction per hit, so for a job this run actually
+  created those two timestamps are identical; for one it merely
+  re-sighted (created in an earlier, different transaction) they never
+  are. The Add Jobs results view greys out the latter.
 - **No *execution trace* table.** LangFuse already owns detailed
   step-by-step observability for agent runs. `agent_runs` (below) is a
   different, narrower thing: one row per background-triggered run (Check

@@ -149,7 +149,13 @@ message.
   - **Status:** same running/done/failed pattern as before, polled from
     the latest `agent_runs` row for that `run_type`.
   - **Results:** once `done`, the scoped job-list view described above
-    (not just `result_summary` text).
+    (not just `result_summary` text). A row for a job that already
+    existed before this run (re-sighted, not newly found) is greyed out
+    with an "(already tracked)" note next to its title, and a one-line
+    banner above the table explains this whenever at least one such row
+    is present -- so a run's genuinely new findings are visually
+    distinguishable from jobs it just found again. See the `is_new`
+    design note in [database-schema.md](database-schema.md).
 
 Reachable from Job List via an "Add jobs" link/button (see site map) —
 the two background triggers aren't duplicated on Job List itself.

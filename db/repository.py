@@ -626,12 +626,29 @@ def record_sighting(
 
 def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> list[dict]:
     """Add Jobs results view for a Check Emails / Search the Web run: just the
-    jobs this run touched (new or re-sighted), not the full Job List."""
+    jobs this run touched (new or re-sighted), not the full Job List.
+
+    `is_new` tells the UI whether this run is what first found the job (vs.
+    re-sighting a job already known from an earlier run), so it can grey out
+    the latter as duplicates. There's no stored flag for this -- it's
+    derived from timestamps: within one agent run's transaction, Postgres'
+    now() is stable for the whole transaction, so a job's first_seen_at
+    (set once, via DEFAULT now() on insert) exactly equals the seen_at of
+    whichever job_sightings row that same transaction inserted for it. A
+    job re-sighted by a *later* run's (later, different) transaction will
+    never match that equality, so it correctly reads as not-new.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, title, company, location, match_score, status,
-                   discovered_via, first_seen_at
+                   discovered_via, first_seen_at,
+                   EXISTS (
+                       SELECT 1 FROM job_sightings s
+                       WHERE s.job_id = jobs.id
+                         AND s.agent_run_id = %s
+                         AND s.seen_at = jobs.first_seen_at
+                   ) AS is_new
             FROM jobs
             WHERE EXISTS (
                 SELECT 1 FROM job_sightings
@@ -640,7 +657,7 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
             )
             ORDER BY first_seen_at DESC
             """,
-            (agent_run_id,),
+            (agent_run_id, agent_run_id),
         )
         return [
             {
@@ -652,6 +669,7 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
                 "status": row[5],
                 "discovered_via": row[6],
                 "first_seen_at": row[7].isoformat(),
+                "is_new": row[8],
             }
             for row in cur.fetchall()
         ]

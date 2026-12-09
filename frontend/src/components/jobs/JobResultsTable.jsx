@@ -84,8 +84,20 @@ export function JobResultsTable({ jobs, onJobUpdate, emptyMessage = "No jobs." }
     return <p className="py-4 text-sm text-muted-foreground">{emptyMessage}</p>;
   }
 
+  // is_new is only present on the scoped results of a Check Emails / Search
+  // the Web run (see list_jobs_for_agent_run) -- undefined everywhere else
+  // (e.g. the full Job List), where "duplicate within this run" doesn't
+  // apply and every row renders normally.
+  const hasDuplicates = jobs.some((job) => job.is_new === false);
+
   return (
     <div className="overflow-x-auto rounded-lg border bg-card shadow-sm">
+      {hasDuplicates && (
+        <p className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
+          Greyed-out rows were already in your job list before this run -- this run just found them
+          again, they aren't new.
+        </p>
+      )}
       {error && <p className="px-4 pt-3 text-sm text-destructive">{error}</p>}
       <Table>
         <TableHeader>
@@ -103,12 +115,20 @@ export function JobResultsTable({ jobs, onJobUpdate, emptyMessage = "No jobs." }
         <TableBody>
           {jobs.map((job) => (
             <Fragment key={job.id}>
-              <TableRow className="cursor-pointer" onClick={() => navigate(`/jobs/${job.id}`)}>
+              <TableRow
+                className={`cursor-pointer ${job.is_new === false ? "opacity-50" : ""}`}
+                onClick={() => navigate(`/jobs/${job.id}`)}
+              >
                 <TableCell
                   className="max-w-xs truncate font-medium text-foreground underline-offset-2 hover:underline"
                   title={job.title}
                 >
                   {job.title}
+                  {job.is_new === false && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground no-underline">
+                      (already tracked)
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell className="max-w-[10rem] truncate" title={job.company ?? undefined}>
                   {job.company ?? "-"}
