@@ -98,6 +98,12 @@ stand the database up.
   created those two timestamps are identical; for one it merely
   re-sighted (created in an earlier, different transaction) they never
   are. The Add Jobs results view greys out the latter.
+- **Job Extraction and Candidate Match are two separate agents/steps, not one "Job Analysis Agent."** Extraction (fetch the URL, pull out `full_text`/`overview`/`salary`/`responsibilities`/`job_skills`/`role_class`/`availability_status`) needs no candidate data; Match (`match_score`/`match_rationale`/per-skill `match_status`) needs the candidate's docs and preferences but not a fresh page fetch. Splitting them means a candidate profile change only has to re-run the cheap half. Both run automatically, once, the moment a job is first created (manual add, or the first time the Job Matcher persists a brand-new job) -- never automatically again on a later re-sighting of the same job. Re-running either on demand afterwards ("Re-pull" / "Re-match") is a user-triggered action, not something either agent decides for itself.
+- **"Re-pull" (re-run Extraction) and "Re-match" (re-run Match) are independent actions**, each available on a single job (Job Detail) or on several jobs at once (checkboxes on the Jobs page, including a "select all matching the current filters" option that resolves to every job matching the filters, not just the ones currently scrolled into view). A single-job run is synchronous, same as Manual URL add (no `agent_runs` row). A multi-job run is a background `agent_runs` row (`run_type` = `job_repull` / `job_rematch`), committing incrementally like Check Emails/Search the Web, with the selected job ids captured once at the start into `target_job_ids` -- a later filter change doesn't change the scope of an already-running action.
+- **Re-pulling merges into `job_skills` rather than replacing it wholesale**: a freshly extracted skill whose text matches an existing row (case-insensitive) keeps that row's `match_status`/`match_notes` from the last Match run; a genuinely new skill starts unmatched; a skill no longer present in the posting is deleted. This way re-pulling alone (without also re-matching) doesn't silently wipe out a previous match verdict for skills that didn't actually change.
+- **Availability is a fact about the posting, not the candidate's workflow state.** `jobs.availability_status` is set by the Extraction Agent and is deliberately separate from `jobs.status` (new/reviewed/applied/rejected/archived), which is only ever changed by the user. A closed/gone posting doesn't auto-archive the job -- the user might still want to track it (e.g. they already applied).
+- **`job_feedback` is dual-purpose by design**: a free-text entry is both a note for the human and, for that specific job, guidance fed to the Candidate Match Agent on its next run (alongside the candidate-wide `analysis_instructions`). Because of this, feedback is never mandatory -- rejecting a job (or any other status change) doesn't require a `job_feedback` row; adding one is always a separate, optional action.
+- **`job_feedback.rating` is a 1-5 scale** -- the candidate's own interest rating, independent of the agent's `match_score`. A job's "current rating" is the most recent feedback entry that has a non-null rating, not a separate column, consistent with feedback already being modelled as an append-only history. The Candidate Match Agent also reads a sample of previously-rated jobs (rating + feedback text) as calibration context when scoring a new one -- in-context calibration, not a trained model, so it leans on feedback that explains *why*, not just a bare number.
 - **No *execution trace* table.** LangFuse already owns detailed
   step-by-step observability for agent runs. `agent_runs` (below) is a
   different, narrower thing: one row per background-triggered run (Check
@@ -133,6 +139,7 @@ erDiagram
     keyword_recommendations ||--o{ jobs : drives
     jobs ||--o{ job_sightings : "found via"
     jobs ||--o{ job_feedback : "reviewed in"
+    jobs ||--o{ job_skills : "breaks into"
     agent_runs ||--o{ job_sightings : produces
 ```
 
@@ -205,11 +212,12 @@ kept on the `agent_runs` row for the search they run.
 | `created_at` | `timestamptz` | default `now()` |
 
 ### `jobs`
-The core table: one row per distinct vacancy, holding both the posting data
-and the Job Analysis Agent's output. Covers the fields CLAUDE.md's Database
-Schema section calls out (match score, location, overview, responsibilities,
-requirements, role class) plus dedupe/status/provenance fields needed to make
-the workflow (steps 2-4) actually work.
+The core table: one row per distinct vacancy, holding the posting data, the
+Job Extraction Agent's output, and the Candidate Match Agent's output.
+Covers the fields CLAUDE.md's Database Schema section calls out (match
+score, location, overview, responsibilities, requirements, role class) plus
+dedupe/status/provenance fields needed to make the workflow (steps 2-5)
+actually work.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -221,18 +229,43 @@ the workflow (steps 2-4) actually work.
 | `location` | `text` | |
 | `url` | `text` | |
 | `overview` | `text` | |
+| `salary` | `text` | nullable; free text as stated on the posting, set by the Job Extraction Agent when available -- postings state pay in wildly inconsistent forms, so this is for display only, not filtering/sorting |
 | `responsibilities` | `text` | |
-| `requirements` | `text` | |
-| `role_class` | `role_class` enum | `internal` \| `vendor` \| `consultant` |
-| `match_score` | `numeric(5,2)` | 0-100, set by the Job Analysis Agent |
-| `match_rationale` | `text` | Job Analysis Agent's reasoning |
-| `status` | `job_status` enum | `new` \| `reviewed` \| `applied` \| `rejected` \| `archived`; default `new` |
+| `requirements` | `text` | prose requirements, as extracted; `job_skills` (below) is the structured breakdown used for matching |
+| `full_text` | `text` | the posting's full extracted text, set by the Job Extraction Agent -- kept separate from the human-facing `overview`/`responsibilities` |
+| `role_class` | `role_class` enum | `internal` \| `vendor` \| `consultant`; set by the Job Extraction Agent |
+| `availability_status` | `job_availability` enum | `open` \| `closed` \| `unknown`; set by the Job Extraction Agent, default `unknown`. Independent of `status` below -- see design note above |
+| `availability_note` | `text` | nullable; short reason quoted/paraphrased from the page, e.g. "page returned 404" or "listing says applications closed 1 Dec" |
+| `match_score` | `numeric(5,2)` | 0-100, set by the Candidate Match Agent |
+| `match_rationale` | `text` | Candidate Match Agent's reasoning |
+| `status` | `job_status` enum | `new` \| `reviewed` \| `applied` \| `rejected` \| `archived`; default `new`; always user-set, including Rejected -- no `job_feedback` row is required to change status, see design note above |
 | `discovered_via` | `discovery_channel` enum | `web_search` \| `email` \| `manual`; first-seen channel |
 | `raw_data` | `jsonb` not null | default `{}`; catch-all for source-specific structured data |
 | `first_seen_at` | `timestamptz` | default `now()` |
 | `last_seen_at` | `timestamptz` | default `now()`; bumped on every re-sighting |
-| `analyzed_at` | `timestamptz` | nullable; last Job Analysis Agent run |
+| `extracted_at` | `timestamptz` | nullable; last Job Extraction Agent run (initial pull or a later "Re-pull") |
+| `analyzed_at` | `timestamptz` | nullable; last Candidate Match Agent run (initial match or a later "Re-match") |
 | `created_at` / `updated_at` | `timestamptz` | `updated_at` auto-maintained by trigger |
+
+### `job_skills`
+The structured skills breakdown the Job Extraction Agent pulls out of
+`requirements`/`full_text`, and the Candidate Match Agent's per-skill verdict
+against the candidate. Powers a line-by-line "does this fit me" view on Job
+Detail, rather than one paragraph of rationale.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `job_id` | `uuid` FK -> `jobs.id`, cascade delete | |
+| `skill` | `text` not null | e.g. "Kubernetes", "Security clearance (SC)" |
+| `kind` | `skill_kind` enum | `required` \| `nice_to_have`; set by the Job Extraction Agent |
+| `match_status` | `skill_match_status` enum | nullable; `matched` \| `gap` \| `unclear`, set by the Candidate Match Agent -- null until Match has run at least once |
+| `match_notes` | `text` | nullable; brief reasoning, e.g. "CV lists 3 years on AKS" or "not found in any uploaded doc" |
+| `created_at` | `timestamptz` | default `now()` |
+
+A re-pull merges into this table rather than replacing it wholesale -- see
+the design note above for how `match_status`/`match_notes` survive when the
+skill text itself didn't change.
 
 ### `job_sightings`
 Provenance log: every time a job is (re-)found, regardless of channel. Lets
@@ -253,15 +286,18 @@ search).
 
 ### `job_feedback`
 User feedback on a job. Use case 3/4 ("reviews retrieved jobs and provides
-feedback").
+feedback"). Always optional -- never required to change `jobs.status`,
+including Rejected. Dual-purpose per the design note above: a human record,
+and (for that job) guidance read by the Candidate Match Agent on its next
+run.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `uuid` PK | |
 | `job_id` | `uuid` FK -> `jobs.id`, cascade delete | |
 | `user_id` | `uuid` FK -> `users.id` | |
-| `feedback` | `text` not null | free-text note |
-| `rating` | `smallint` | nullable, e.g. -1/0/1 or 1-5 |
+| `feedback` | `text` not null | free-text note; also read as guidance by the Candidate Match Agent on re-analysis |
+| `rating` | `smallint` | nullable, 1-5; the candidate's own interest rating, independent of `jobs.match_score`. A job's "current rating" is the most recent entry with a non-null rating |
 | `created_at` | `timestamptz` | default `now()` |
 
 ### `processed_emails`
@@ -277,9 +313,11 @@ record keyed on Gmail's own message id.
 
 ### `agent_runs`
 One row per background-triggered agent run started from the UI (Check
-Emails, Search the Web, Regenerate suggested searches). Lets
-the UI show live status across navigation/reload, and stops a user
-starting the same run type twice while one's already in flight.
+Emails, Search the Web, Regenerate suggested searches, bulk Re-pull, bulk
+Re-match). Lets the UI show live status across navigation/reload, and stops
+a user starting the same run type twice while one's already in flight. A
+*single*-job Re-pull or Re-match (from Job Detail) is synchronous instead,
+same as Manual URL add -- no `agent_runs` row for those.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -287,9 +325,10 @@ starting the same run type twice while one's already in flight.
 | `user_id` | `uuid` FK -> `users.id`, cascade delete | |
 | `run_type` | `agent_run_type` enum | which trigger started this run |
 | `status` | `agent_run_status` enum | `running` \| `done` \| `failed`; default `running` |
-| `keywords` | `jsonb` | the approved search-box contents this run searched with, verbatim (one entry per box); null for `candidate_analysis` runs, which don't take any |
+| `keywords` | `jsonb` | the approved search-box contents this run searched with, verbatim (one entry per box); only for `email_check`/`web_search` runs |
+| `target_job_ids` | `jsonb` | only for `job_repull`/`job_rematch` runs: the job ids this run applies to, resolved once from the Jobs page's selection (including a "select all matching filters" selection) at the moment the run started -- a later filter change doesn't reach back into an in-flight run |
 | `result_summary` | `jsonb` | e.g. `{"new_jobs": 5, "updated_jobs": 2}`, or an error message on failure |
-| `progress` | `text` | nullable, human-readable status while `running` (e.g. "Query 2 of 3: fetched 12 of 40 emails..."), updated in place as the run goes so the Add Jobs page's poll shows live progress instead of just a spinner; stale/irrelevant once the row leaves `running` |
+| `progress` | `text` | nullable, human-readable status while `running` (e.g. "Query 2 of 3: fetched 12 of 40 emails..." or "Re-matching 7 of 23..."), updated in place as the run goes so the page's poll shows live progress instead of just a spinner; stale/irrelevant once the row leaves `running` |
 | `started_at` | `timestamptz` | default `now()` |
 | `finished_at` | `timestamptz` | nullable; set when status leaves `running` |
 
@@ -303,11 +342,18 @@ per `(user_id, run_type)`.
 
 - `role_class`: `internal`, `vendor`, `consultant`
 - `job_status`: `new`, `reviewed`, `applied`, `rejected`, `archived`
+- `job_availability`: `open`, `closed`, `unknown` — `jobs.availability_status`,
+  set by the Job Extraction Agent, independent of `job_status`
+- `skill_kind`: `required`, `nice_to_have` — `job_skills.kind`
+- `skill_match_status`: `matched`, `gap`, `unclear` — `job_skills.match_status`
 - `discovery_channel`: `web_search`, `email`, `manual`
 - `keyword_channel`: `email`, `web_search` — which Add Jobs tab a
   `recommendation_keywords` row seeds
 - `employment_type`: `remote`, `hybrid`, `onsite` — `users.employment_types`
-- `agent_run_type`: `email_check`, `web_search`, `candidate_analysis`
+- `agent_run_type`: `email_check`, `web_search`, `candidate_analysis`,
+  `job_repull`, `job_rematch` — the last two only for a *bulk* (multi-job)
+  Re-pull/Re-match; a single-job one is synchronous and has no `agent_runs`
+  row
 - `agent_run_status`: `running`, `done`, `failed`
 
 ## Seed data

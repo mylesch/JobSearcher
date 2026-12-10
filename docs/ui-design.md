@@ -43,22 +43,43 @@ graph TD
 **Purpose:** use case "User reviews retrieved jobs" — the main landing page.
 
 **Data shown:** one row per `jobs` record — title, company, location,
-`match_score`, `status`, `discovered_via`, `first_seen_at`.
+`match_score`, the candidate's current rating (most recent non-null
+`job_feedback.rating`), `status`, an availability badge when
+`availability_status` isn't `open`, `discovered_via`, `first_seen_at`.
 
 **Actions / inputs:**
 - Filter: `status` (multi-select), `role_class`, minimum `match_score`,
   `discovered_via`, free-text search on title/company.
-- Sort by `match_score` or `first_seen_at`.
+- Sort by clicking any column header (title, company, location,
+  `match_score`, `status`, `discovered_via`, `first_seen_at`); clicking the
+  active column again flips direction, clicking a different one switches to
+  it at descending.
 - Click a row -> Job Detail.
 - "Add jobs" button -> Add Jobs.
 - Per-row status control (`new`/`reviewed`/`applied`/`rejected`/
-  `archived`) -> updates `jobs.status` without leaving the list.
-  Setting status to **Rejected** opens an inline prompt for a reason,
-  which saves as a `job_feedback` row alongside the status change (you
-  can't reject without saying why).
+  `archived`) -> updates `jobs.status` without leaving the list. No reason
+  is required for any status, including Rejected -- feedback is always a
+  separate, optional action (below).
 - Per-row "Add feedback" action, independent of status — opens an inline
-  composer (free-text + optional rating) -> new `job_feedback` row. Works
-  on any job regardless of its current status, not just when rejecting.
+  composer (free-text + optional 1-5 rating) -> new `job_feedback` row.
+  Works on any job regardless of its current status, not just when
+  rejecting.
+- **Checkbox per row, plus a "select all" in the header.** "Select all"
+  selects every job matching the *current filters*, not just the rows
+  scrolled into view so far -- the bulk actions below act on that full
+  resolved set. Selecting at least one row reveals a **bulk action bar**:
+  - **Change status** — same five statuses as the per-row control, applied
+    to every selected job; no reason required even for Rejected.
+  - **Re-pull** — re-runs the Job Extraction Agent on every selected job
+    (re-fetches the page, refreshes `full_text`/`overview`/
+    `responsibilities`/`job_skills`/`availability_status`). Runs as a
+    background `agent_runs` row (`run_type = job_repull`), same
+    running/done/failed + progress pattern as Check Emails/Search the Web.
+  - **Re-match** — re-runs the Candidate Match Agent on every selected job
+    (no re-fetch), useful after the candidate's profile has changed.
+    Background `agent_runs` row, `run_type = job_rematch`.
+  - More bulk actions can be added to this bar later without changing the
+    selection mechanism.
 - Infinite scroll (not paginated) as the job count grows.
 - Header shows a count of jobs matching the current filters (`GET
   /api/jobs`'s `total`, a `count(*)` over the same `WHERE` clause as the
@@ -68,19 +89,30 @@ graph TD
 
 **Purpose:** use case "User reviews retrieved jobs and provides feedback".
 
-**Data shown:** full `jobs` record (overview, responsibilities,
-requirements, `role_class`, `match_score`, `match_rationale`, link to
-`url`), its `job_sightings` history (channel + `seen_at`), and existing
-`job_feedback` entries.
+**Data shown:** full `jobs` record (overview, `salary` when the posting
+states one, responsibilities, requirements, `role_class`, `match_score`,
+`match_rationale`, an availability badge + `availability_note` when not
+`open`, link to `url`),
+the `job_skills` breakdown -- required and nice-to-have skills listed
+separately, each showing its `match_status` (matched/gap/unclear) and
+`match_notes` once the Candidate Match Agent has run -- the full extracted
+posting text (`full_text`, collapsed by default, expandable), its
+`job_sightings` history (channel + `seen_at`), and existing `job_feedback`
+entries including each one's rating.
 
 **Actions / inputs:**
 - Status control (`new`/`reviewed`/`applied`/`rejected`/`archived`) —
-  same Reject-requires-a-reason behavior as on Job List.
+  no reason required for any status, same as Job List.
 - Feedback: shown as a **history** (a job can pick up a feedback row from
   Job List and another from here, independently of status), each entry
-  with its free-text note, optional rating, and timestamp. New entries
+  with its free-text note, optional 1-5 rating, and timestamp. New entries
   append; existing entries aren't edited in place, matching how
   `job_feedback` is modelled (no `updated_at`).
+- **Re-pull** — re-runs the Job Extraction Agent on just this job.
+  Synchronous (like Manual URL add): the refreshed fields come back in the
+  response, no `agent_runs` row, no polling.
+- **Re-match** — re-runs the Candidate Match Agent on just this job, also
+  synchronous.
 - Link out to the original posting.
 - Back to Job List.
 
@@ -116,10 +148,10 @@ message.
 
 **Actions / inputs:**
 - **Manual URL:** a URL field + Submit. Runs **synchronously** — the
-  same extraction/analysis pipeline used on web/email hits (Job Matcher
-  + Job Analysis Agent) runs on this one URL before the request returns,
-  so title, company, location, overview, and `match_score` come back
-  populated, not typed by hand. Creates a `jobs` row with
+  Job Matcher, then the Job Extraction Agent, then the Candidate Match
+  Agent all run on this one URL before the request returns, so title,
+  company, location, overview, `job_skills`, and `match_score` all come
+  back populated, not typed by hand. Creates a `jobs` row with
   `discovered_via = manual`. On success, show the result as a one-row
   job-list view (click through to Job Detail as normal), not a bare
   "saved" message.
@@ -165,7 +197,11 @@ message.
     banner above the table explains this whenever at least one such row
     is present -- so a run's genuinely new findings are visually
     distinguishable from jobs it just found again. See the `is_new`
-    design note in [database-schema.md](database-schema.md).
+    design note in [database-schema.md](database-schema.md). The Job
+    Extraction Agent and Candidate Match Agent only run on the genuinely
+    new rows here -- a re-sighted job isn't re-pulled or re-matched just
+    because a search happened to find it again; use the Jobs page's bulk
+    Re-pull/Re-match for that.
 
 Reachable from Job List via an "Add jobs" link/button (see site map) —
 the two background triggers aren't duplicated on Job List itself.
