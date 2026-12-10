@@ -8,6 +8,7 @@ from langfuse import get_client
 from langfuse.langchain import CallbackHandler
 from pydantic import BaseModel
 
+from agents.job_extraction_agent import run_extraction_and_match
 from agents.models import JobHit
 from db.repository import get_connection, normalize_job_url, record_sighting, upsert_job
 
@@ -165,6 +166,7 @@ def run_web_search_ingest(
 
         if hits:
             report(f"Search {i} of {total}: saving {len(hits)} job(s)...")
+            newly_inserted_ids = []
             with get_connection() as conn:
                 for hit in hits:
                     job_id, was_inserted = upsert_job(
@@ -188,9 +190,18 @@ def run_web_search_ingest(
                     )
                     if was_inserted:
                         inserted += 1
+                        newly_inserted_ids.append(job_id)
                     else:
                         updated += 1
                 conn.commit()
+
+            # Only genuinely new jobs get the full page fetched and
+            # matched -- a re-sighted job is never auto re-extracted/
+            # re-matched, see docs/database-schema.md.
+            if newly_inserted_ids:
+                report(f"Search {i} of {total}: analyzing {len(newly_inserted_ids)} new job(s)...")
+                for job_id in newly_inserted_ids:
+                    run_extraction_and_match(job_id)
 
         all_hits.extend(hits)
 

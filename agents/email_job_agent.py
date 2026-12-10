@@ -10,6 +10,7 @@ from langfuse.langchain import CallbackHandler
 from pydantic import BaseModel
 
 from agents.gmail_tools import DEFAULT_SEARCH_QUERIES, build_gmail_client, iter_job_posting_batches
+from agents.job_extraction_agent import run_extraction_and_match
 from db.repository import (
     get_connection,
     get_processed_email_ids,
@@ -190,6 +191,7 @@ def run_email_job_agent(
 
         if batch_hits or batch.seen_message_ids:
             report(f"Search {batch.query_index} of {batch.total_queries}: saving {len(batch_hits)} job(s)...")
+            newly_inserted_ids = []
             with get_connection() as conn:
                 for hit in batch_hits:
                     job_id, was_inserted = upsert_job(
@@ -214,6 +216,7 @@ def run_email_job_agent(
                     )
                     if was_inserted:
                         inserted += 1
+                        newly_inserted_ids.append(job_id)
                     else:
                         updated += 1
                 # Record every email examined in this batch, hit or not, so
@@ -221,6 +224,17 @@ def run_email_job_agent(
                 # label below fails to apply.
                 record_processed_emails(conn, batch.seen_message_ids)
                 conn.commit()
+
+            # Only genuinely new jobs get the full page fetched and
+            # matched -- a re-sighted job is never auto re-extracted/
+            # re-matched, see docs/database-schema.md.
+            if newly_inserted_ids:
+                report(
+                    f"Search {batch.query_index} of {batch.total_queries}: "
+                    f"analyzing {len(newly_inserted_ids)} new job(s)..."
+                )
+                for job_id in newly_inserted_ids:
+                    run_extraction_and_match(job_id)
 
             try:
                 client.mark_processed(batch.seen_message_ids)
