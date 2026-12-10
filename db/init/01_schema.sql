@@ -7,10 +7,15 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TYPE role_class AS ENUM ('internal', 'vendor', 'consultant');
 CREATE TYPE job_status AS ENUM ('new', 'reviewed', 'applied', 'rejected', 'archived');
+CREATE TYPE job_availability AS ENUM ('open', 'closed', 'unknown');
+CREATE TYPE skill_kind AS ENUM ('required', 'nice_to_have');
+CREATE TYPE skill_match_status AS ENUM ('matched', 'gap', 'unclear');
 CREATE TYPE discovery_channel AS ENUM ('web_search', 'email', 'manual');
 CREATE TYPE keyword_channel AS ENUM ('email', 'web_search');
 CREATE TYPE employment_type AS ENUM ('remote', 'hybrid', 'onsite');
-CREATE TYPE agent_run_type AS ENUM ('email_check', 'web_search', 'candidate_analysis');
+CREATE TYPE agent_run_type AS ENUM (
+    'email_check', 'web_search', 'candidate_analysis', 'job_repull', 'job_rematch'
+);
 CREATE TYPE agent_run_status AS ENUM ('running', 'done', 'failed');
 
 CREATE FUNCTION set_updated_at() RETURNS trigger AS $$
@@ -90,6 +95,10 @@ CREATE TABLE agent_runs (
     run_type agent_run_type NOT NULL,
     status agent_run_status NOT NULL DEFAULT 'running',
     keywords JSONB,
+    -- Only for job_repull/job_rematch: the job ids this bulk run applies
+    -- to, resolved once (from an explicit selection or a "select all
+    -- matching filters" snapshot) at the moment the run started.
+    target_job_ids JSONB,
     result_summary JSONB,
     progress TEXT,
     started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -115,7 +124,18 @@ CREATE TABLE jobs (
     overview TEXT,
     responsibilities TEXT,
     requirements TEXT,
+    -- Free text, not structured -- postings state pay in wildly different
+    -- forms (a range, a day rate, "DOE", a currency other than GBP), and
+    -- this is for display only, not filtering/sorting.
+    salary TEXT,
+    -- Full extracted posting text, set by the Job Extraction Agent --
+    -- kept separate from the human-facing overview/responsibilities above.
+    full_text TEXT,
     role_class role_class,
+    -- Set by the Job Extraction Agent; independent of status below, which
+    -- is always user-set. A closed/gone posting doesn't auto-archive.
+    availability_status job_availability NOT NULL DEFAULT 'unknown',
+    availability_note TEXT,
     match_score NUMERIC(5, 2) CHECK (match_score BETWEEN 0 AND 100),
     match_rationale TEXT,
     status job_status NOT NULL DEFAULT 'new',
@@ -123,6 +143,7 @@ CREATE TABLE jobs (
     raw_data JSONB NOT NULL DEFAULT '{}'::jsonb,
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    extracted_at TIMESTAMPTZ,
     analyzed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -136,6 +157,23 @@ CREATE TRIGGER trg_jobs_updated_at
     BEFORE UPDATE ON jobs
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
+
+-- Structured skills breakdown (Job Extraction Agent) with a per-skill
+-- match verdict against the candidate (Candidate Match Agent). A re-pull
+-- merges into this table by skill text rather than replacing it wholesale,
+-- so match_status/match_notes survive for skills that didn't change --
+-- see docs/database-schema.md.
+CREATE TABLE job_skills (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    job_id UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    skill TEXT NOT NULL,
+    kind skill_kind NOT NULL,
+    match_status skill_match_status,
+    match_notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_job_skills_job_id ON job_skills(job_id);
 
 -- agent_run_id ties a sighting back to the background run that produced
 -- it, so the Add Jobs page can show "just the jobs this run touched"
