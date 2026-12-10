@@ -124,6 +124,215 @@ def upsert_job(
     return str(job_id), inserted
 
 
+def get_job_url(conn: psycopg.Connection, *, job_id: str) -> str | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT url FROM jobs WHERE id = %s", (job_id,))
+        row = cur.fetchone()
+        return row[0] if row else None
+
+
+def _replace_job_skills(conn: psycopg.Connection, *, job_id: str, skills: list[dict]) -> None:
+    """Merges a freshly extracted skill list into job_skills, keyed by
+    normalized skill text, rather than replacing the table wholesale -- a
+    row whose skill text already exists keeps its match_status/match_notes
+    from the last Candidate Match run; a genuinely new skill starts
+    unmatched; a skill no longer present is deleted. See the design note
+    in docs/database-schema.md."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, skill FROM job_skills WHERE job_id = %s", (job_id,))
+        existing_by_text = {text.strip().lower(): row_id for row_id, text in cur.fetchall()}
+
+        new_texts = {s["skill"].strip().lower() for s in skills}
+        stale_ids = [row_id for text, row_id in existing_by_text.items() if text not in new_texts]
+        if stale_ids:
+            cur.execute("DELETE FROM job_skills WHERE id = ANY(%s)", (stale_ids,))
+
+        for s in skills:
+            text_key = s["skill"].strip().lower()
+            if text_key in existing_by_text:
+                cur.execute(
+                    "UPDATE job_skills SET skill = %s, kind = %s::skill_kind WHERE id = %s",
+                    (s["skill"], s["kind"], existing_by_text[text_key]),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO job_skills (job_id, skill, kind) VALUES (%s, %s, %s::skill_kind)",
+                    (job_id, s["skill"], s["kind"]),
+                )
+
+
+def save_job_extraction(
+    conn: psycopg.Connection,
+    *,
+    job_id: str,
+    title: str | None,
+    company: str | None,
+    location: str | None,
+    overview: str | None,
+    salary: str | None,
+    responsibilities: str | None,
+    requirements: str | None,
+    role_class: str | None,
+    availability_status: str,
+    availability_note: str | None,
+    full_text: str,
+    skills: list[dict],
+) -> None:
+    """Persists the Job Extraction Agent's output (initial pull, or a later
+    "Re-pull"). title/company/location only overwrite what's already there
+    when the page actually gave a value -- a prior search-snippet-derived
+    value isn't blanked out just because the full page didn't repeat it."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE jobs
+            SET title = COALESCE(%(title)s, title),
+                company = COALESCE(%(company)s, company),
+                location = COALESCE(%(location)s, location),
+                overview = COALESCE(%(overview)s, overview),
+                salary = %(salary)s,
+                responsibilities = %(responsibilities)s,
+                requirements = %(requirements)s,
+                role_class = %(role_class)s,
+                availability_status = %(availability_status)s::job_availability,
+                availability_note = %(availability_note)s,
+                full_text = %(full_text)s,
+                extracted_at = now()
+            WHERE id = %(job_id)s
+            """,
+            {
+                "job_id": job_id,
+                "title": title,
+                "company": company,
+                "location": location,
+                "overview": overview,
+                "salary": salary,
+                "responsibilities": responsibilities,
+                "requirements": requirements,
+                "role_class": role_class,
+                "availability_status": availability_status,
+                "availability_note": availability_note,
+                "full_text": full_text,
+            },
+        )
+    _replace_job_skills(conn, job_id=job_id, skills=skills)
+
+
+def get_job_for_match(conn: psycopg.Connection, *, job_id: str) -> dict | None:
+    """What the Candidate Match Agent needs about one job: its extracted
+    content, its skills list (to annotate), and its own feedback history
+    (guidance for this run, per docs/database-schema.md)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT title, company, location, overview, responsibilities, requirements, full_text
+            FROM jobs WHERE id = %s
+            """,
+            (job_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        job = {
+            "title": row[0],
+            "company": row[1],
+            "location": row[2],
+            "overview": row[3],
+            "responsibilities": row[4],
+            "requirements": row[5],
+            "full_text": row[6],
+        }
+
+        cur.execute(
+            "SELECT id, skill, kind FROM job_skills WHERE job_id = %s ORDER BY kind, created_at",
+            (job_id,),
+        )
+        job["skills"] = [{"id": str(r[0]), "skill": r[1], "kind": r[2]} for r in cur.fetchall()]
+
+        cur.execute(
+            "SELECT feedback, rating FROM job_feedback WHERE job_id = %s ORDER BY created_at",
+            (job_id,),
+        )
+        job["feedback"] = [{"feedback": r[0], "rating": r[1]} for r in cur.fetchall()]
+
+    return job
+
+
+def save_job_match(
+    conn: psycopg.Connection,
+    *,
+    job_id: str,
+    match_score: float,
+    match_rationale: str,
+    skill_matches: list[dict],
+) -> None:
+    """skill_matches: [{"id": <job_skills.id>, "match_status": ..., "match_notes": ...}, ...]."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE jobs SET match_score = %s, match_rationale = %s, analyzed_at = now() WHERE id = %s",
+            (match_score, match_rationale, job_id),
+        )
+        for sm in skill_matches:
+            cur.execute(
+                "UPDATE job_skills SET match_status = %s::skill_match_status, match_notes = %s WHERE id = %s",
+                (sm["match_status"], sm.get("match_notes"), sm["id"]),
+            )
+
+
+def get_rated_jobs_for_calibration(
+    conn: psycopg.Connection, *, exclude_job_id: str, limit: int = 15
+) -> list[dict]:
+    """Previously-rated jobs (title, required skills, the candidate's latest
+    rating, and every feedback note on that job) for the Candidate Match
+    Agent to use as in-context calibration -- how this candidate has
+    reacted to similar jobs before, not ground truth. N+1 queries, but
+    bounded by `limit` and run at single-user scale, so simplicity wins
+    over a single fancier join."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT job_id, MAX(created_at) AS latest
+            FROM job_feedback
+            WHERE rating IS NOT NULL AND job_id != %s
+            GROUP BY job_id
+            ORDER BY latest DESC
+            LIMIT %s
+            """,
+            (exclude_job_id, limit),
+        )
+        job_ids = [row[0] for row in cur.fetchall()]
+        if not job_ids:
+            return []
+
+        results = []
+        for jid in job_ids:
+            cur.execute("SELECT title FROM jobs WHERE id = %s", (jid,))
+            title = cur.fetchone()[0]
+            cur.execute(
+                "SELECT skill FROM job_skills WHERE job_id = %s AND kind = 'required'", (jid,)
+            )
+            required_skills = [r[0] for r in cur.fetchall()]
+            cur.execute(
+                """
+                SELECT rating FROM job_feedback WHERE job_id = %s AND rating IS NOT NULL
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (jid,),
+            )
+            rating = cur.fetchone()[0]
+            cur.execute("SELECT feedback FROM job_feedback WHERE job_id = %s ORDER BY created_at", (jid,))
+            feedback_notes = [r[0] for r in cur.fetchall()]
+            results.append(
+                {
+                    "title": title,
+                    "required_skills": required_skills,
+                    "rating": rating,
+                    "feedback_notes": feedback_notes,
+                }
+            )
+        return results
+
+
 def get_processed_email_ids(conn: psycopg.Connection) -> set[str]:
     """Every Gmail message id the email agent has already looked at, hit or not."""
     with conn.cursor() as cur:
@@ -427,19 +636,27 @@ def update_search_draft(conn: psycopg.Connection, *, user_id: str, channel: str,
         cur.execute(f"UPDATE users SET {column} = %s WHERE id = %s", (Json(keywords), user_id))
 
 
-def list_jobs(
-    conn: psycopg.Connection,
+# Most recent job_feedback.rating that isn't null -- the candidate's
+# "current rating" for a job, per docs/database-schema.md (a column of its
+# own would duplicate what feedback already models as a history).
+_CURRENT_RATING_SELECT = """(
+    SELECT f.rating FROM job_feedback f
+    WHERE f.job_id = jobs.id AND f.rating IS NOT NULL
+    ORDER BY f.created_at DESC LIMIT 1
+) AS current_rating"""
+
+
+def _jobs_where(
     *,
-    statuses: list[str] | None = None,
-    role_class: str | None = None,
-    min_match_score: float | None = None,
-    discovered_via: str | None = None,
-    search: str | None = None,
-    sort: str = "match_score",
-    limit: int = 50,
-    offset: int = 0,
-) -> tuple[list[dict], bool, int]:
-    """Job List page's feed. Returns (rows, has_more, total_matching)."""
+    statuses: list[str] | None,
+    role_class: str | None,
+    min_match_score: float | None,
+    discovered_via: str | None,
+    search: str | None,
+) -> tuple[str, dict]:
+    """Shared WHERE-clause builder for list_jobs and list_job_ids (the
+    latter used to resolve a Jobs page "select all matching filters" bulk
+    action to a concrete id list)."""
     where = []
     params: dict = {}
 
@@ -460,16 +677,56 @@ def list_jobs(
         params["search"] = f"%{search}%"
 
     where_clause = f"WHERE {' AND '.join(where)}" if where else ""
-    order_column = "match_score" if sort == "match_score" else "first_seen_at"
+    return where_clause, params
+
+
+# Maps a Job List column (what the UI lets you click to sort by) to its
+# real column -- never built from the raw query param directly, since this
+# goes straight into the SQL text rather than a bound parameter.
+_SORTABLE_COLUMNS = {
+    "title": "title",
+    "company": "company",
+    "location": "location",
+    "match_score": "match_score",
+    "status": "status",
+    "discovered_via": "discovered_via",
+    "first_seen_at": "first_seen_at",
+}
+
+
+def list_jobs(
+    conn: psycopg.Connection,
+    *,
+    statuses: list[str] | None = None,
+    role_class: str | None = None,
+    min_match_score: float | None = None,
+    discovered_via: str | None = None,
+    search: str | None = None,
+    sort_by: str = "match_score",
+    sort_dir: str = "desc",
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[dict], bool, int]:
+    """Job List page's feed. Returns (rows, has_more, total_matching)."""
+    where_clause, params = _jobs_where(
+        statuses=statuses,
+        role_class=role_class,
+        min_match_score=min_match_score,
+        discovered_via=discovered_via,
+        search=search,
+    )
+    order_column = _SORTABLE_COLUMNS.get(sort_by, "match_score")
+    order_dir = "ASC" if sort_dir == "asc" else "DESC"
 
     with conn.cursor() as cur:
         cur.execute(
             f"""
             SELECT id, title, company, location, match_score, status,
-                   discovered_via, first_seen_at
+                   discovered_via, first_seen_at, availability_status,
+                   {_CURRENT_RATING_SELECT}
             FROM jobs
             {where_clause}
-            ORDER BY {order_column} DESC NULLS LAST, id
+            ORDER BY {order_column} {order_dir} NULLS LAST, id
             LIMIT %(limit)s OFFSET %(offset)s
             """,
             {**params, "limit": limit + 1, "offset": offset},
@@ -495,12 +752,84 @@ def list_jobs(
                 "status": row[5],
                 "discovered_via": row[6],
                 "first_seen_at": row[7].isoformat(),
+                "availability_status": row[8],
+                "current_rating": row[9],
             }
             for row in rows
         ],
         has_more,
         total,
     )
+
+
+def list_job_ids(
+    conn: psycopg.Connection,
+    *,
+    statuses: list[str] | None = None,
+    role_class: str | None = None,
+    min_match_score: float | None = None,
+    discovered_via: str | None = None,
+    search: str | None = None,
+) -> list[str]:
+    """Every job id matching these filters, with no limit/offset -- resolves
+    a Jobs page "select all matching filters" bulk action to a concrete,
+    snapshotted id list (stored as agent_runs.target_job_ids), including
+    jobs not yet scrolled into view."""
+    where_clause, params = _jobs_where(
+        statuses=statuses,
+        role_class=role_class,
+        min_match_score=min_match_score,
+        discovered_via=discovered_via,
+        search=search,
+    )
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT id FROM jobs {where_clause}", params)
+        return [str(row[0]) for row in cur.fetchall()]
+
+
+def get_jobs_by_ids(conn: psycopg.Connection, *, job_ids: list[str]) -> list[dict]:
+    """Same row shape as list_jobs, for showing a bulk Re-pull/Re-match run's
+    results. Those runs don't create job_sightings rows (no new "finding"
+    event happened), so list_jobs_for_agent_run's sightings-based lookup
+    doesn't apply -- the run's own target_job_ids is the scope instead."""
+    if not job_ids:
+        return []
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT id, title, company, location, match_score, status,
+                   discovered_via, first_seen_at, availability_status,
+                   {_CURRENT_RATING_SELECT}
+            FROM jobs
+            WHERE id = ANY(%s)
+            ORDER BY first_seen_at DESC
+            """,
+            (job_ids,),
+        )
+        return [
+            {
+                "id": str(row[0]),
+                "title": row[1],
+                "company": row[2],
+                "location": row[3],
+                "match_score": float(row[4]) if row[4] is not None else None,
+                "status": row[5],
+                "discovered_via": row[6],
+                "first_seen_at": row[7].isoformat(),
+                "availability_status": row[8],
+                "current_rating": row[9],
+            }
+            for row in cur.fetchall()
+        ]
+
+
+def bulk_update_job_status(conn: psycopg.Connection, *, job_ids: list[str], status: str) -> int:
+    """No feedback/reason required for any status, including rejected --
+    feedback is always a separate, optional action. Returns the number of
+    rows actually updated."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE jobs SET status = %s WHERE id = ANY(%s)", (status, job_ids))
+        return cur.rowcount
 
 
 def update_job_status(conn: psycopg.Connection, *, job_id: str, status: str) -> dict | None:
@@ -545,9 +874,10 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, title, company, location, url, overview, responsibilities,
-                   requirements, role_class, match_score, match_rationale, status,
-                   discovered_via, first_seen_at, last_seen_at, analyzed_at
+            SELECT id, title, company, location, url, overview, salary, responsibilities,
+                   requirements, full_text, role_class, availability_status,
+                   availability_note, match_score, match_rationale, status,
+                   discovered_via, first_seen_at, last_seen_at, extracted_at, analyzed_at
             FROM jobs
             WHERE id = %s
             """,
@@ -563,17 +893,36 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
             "location": row[3],
             "url": row[4],
             "overview": row[5],
-            "responsibilities": row[6],
-            "requirements": row[7],
-            "role_class": row[8],
-            "match_score": float(row[9]) if row[9] is not None else None,
-            "match_rationale": row[10],
-            "status": row[11],
-            "discovered_via": row[12],
-            "first_seen_at": row[13].isoformat(),
-            "last_seen_at": row[14].isoformat(),
-            "analyzed_at": row[15].isoformat() if row[15] else None,
+            "salary": row[6],
+            "responsibilities": row[7],
+            "requirements": row[8],
+            "full_text": row[9],
+            "role_class": row[10],
+            "availability_status": row[11],
+            "availability_note": row[12],
+            "match_score": float(row[13]) if row[13] is not None else None,
+            "match_rationale": row[14],
+            "status": row[15],
+            "discovered_via": row[16],
+            "first_seen_at": row[17].isoformat(),
+            "last_seen_at": row[18].isoformat(),
+            "extracted_at": row[19].isoformat() if row[19] else None,
+            "analyzed_at": row[20].isoformat() if row[20] else None,
         }
+
+        cur.execute(
+            """
+            SELECT skill, kind, match_status, match_notes
+            FROM job_skills
+            WHERE job_id = %s
+            ORDER BY kind, created_at
+            """,
+            (job_id,),
+        )
+        job["skills"] = [
+            {"skill": r[0], "kind": r[1], "match_status": r[2], "match_notes": r[3]}
+            for r in cur.fetchall()
+        ]
 
         cur.execute(
             """
@@ -615,7 +964,7 @@ def get_latest_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: st
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, status, result_summary, progress, started_at, finished_at
+            SELECT id, status, result_summary, progress, started_at, finished_at, target_job_ids
             FROM agent_runs
             WHERE user_id = %s AND run_type = %s
             ORDER BY started_at DESC
@@ -633,6 +982,7 @@ def get_latest_agent_run(conn: psycopg.Connection, *, user_id: str, run_type: st
             "progress": row[3],
             "started_at": row[4].isoformat(),
             "finished_at": row[5].isoformat() if row[5] else None,
+            "target_job_ids": row[6],
         }
 
 
@@ -642,18 +992,26 @@ def start_agent_run(
     user_id: str,
     run_type: str,
     keywords: list[str] | None = None,
+    target_job_ids: list[str] | None = None,
 ) -> str:
     """Raises psycopg.errors.UniqueViolation if one of this type is already running.
     `keywords` is the approved keyword-box contents this run searches with,
-    verbatim -- not applicable (left None) for run_type='candidate_analysis'."""
+    verbatim -- only for run_type in (email_check, web_search). `target_job_ids`
+    is the resolved job id list a bulk job_repull/job_rematch run applies to,
+    snapshotted once at start -- see docs/database-schema.md."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO agent_runs (user_id, run_type, keywords)
-            VALUES (%s, %s, %s)
+            INSERT INTO agent_runs (user_id, run_type, keywords, target_job_ids)
+            VALUES (%s, %s, %s, %s)
             RETURNING id
             """,
-            (user_id, run_type, Json(keywords) if keywords is not None else None),
+            (
+                user_id,
+                run_type,
+                Json(keywords) if keywords is not None else None,
+                Json(target_job_ids) if target_job_ids is not None else None,
+            ),
         )
         return str(cur.fetchone()[0])
 
@@ -714,9 +1072,10 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
     """
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT id, title, company, location, match_score, status,
-                   discovered_via, first_seen_at,
+                   discovered_via, first_seen_at, availability_status,
+                   {_CURRENT_RATING_SELECT},
                    EXISTS (
                        SELECT 1 FROM job_sightings s
                        WHERE s.job_id = jobs.id
@@ -743,7 +1102,9 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
                 "status": row[5],
                 "discovered_via": row[6],
                 "first_seen_at": row[7].isoformat(),
-                "is_new": row[8],
+                "availability_status": row[8],
+                "current_rating": row[9],
+                "is_new": row[10],
             }
             for row in cur.fetchall()
         ]
