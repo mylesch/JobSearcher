@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { getJson } from "../api";
+import { getJson, patchJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +27,8 @@ export default function JobListPage() {
   const [minMatchScore, setMinMatchScore] = useState("");
   const [discoveredVia, setDiscoveredVia] = useState("all");
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState("match_score");
+  const [sortBy, setSortBy] = useState("match_score");
+  const [sortDir, setSortDir] = useState("desc");
 
   const [jobs, setJobs] = useState([]);
   const [hasMore, setHasMore] = useState(false);
@@ -35,7 +36,29 @@ export default function JobListPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
+  // Selection: either an explicit set of loaded-row ids, or "every job
+  // matching the current filters" (selectAllMatching), which covers rows
+  // not yet scrolled into view too -- see docs/ui-design.md. Changing any
+  // filter clears both, since a stale selection could otherwise silently
+  // include jobs no longer shown.
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [selectAllMatching, setSelectAllMatching] = useState(false);
+  const [bulkStatus, setBulkStatus] = useState("new");
+  const [bulkRun, setBulkRun] = useState(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const bulkPollRef = useRef(null);
+
   const sentinelRef = useRef(null);
+
+  function currentFilters() {
+    return {
+      status: statusFilter.length ? statusFilter : null,
+      role_class: roleClass !== "all" ? roleClass : null,
+      min_match_score: minMatchScore ? Number(minMatchScore) : null,
+      discovered_via: discoveredVia !== "all" ? discoveredVia : null,
+      search: search || null,
+    };
+  }
 
   function buildQuery(offset) {
     const params = new URLSearchParams();
@@ -44,7 +67,8 @@ export default function JobListPage() {
     if (minMatchScore) params.set("min_match_score", minMatchScore);
     if (discoveredVia !== "all") params.set("discovered_via", discoveredVia);
     if (search) params.set("search", search);
-    params.set("sort", sort);
+    params.set("sort_by", sortBy);
+    params.set("sort_dir", sortDir);
     params.set("limit", String(PAGE_SIZE));
     params.set("offset", String(offset));
     return params.toString();
@@ -64,14 +88,16 @@ export default function JobListPage() {
         .finally(() => setLoading(false));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [statusFilter, roleClass, minMatchScore, discoveredVia, search, sort]
+    [statusFilter, roleClass, minMatchScore, discoveredVia, search, sortBy, sortDir]
   );
 
   useEffect(() => {
     const id = setTimeout(() => loadPage(0, { append: false }), search ? 300 : 0);
+    setSelectedIds(new Set());
+    setSelectAllMatching(false);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, roleClass, minMatchScore, discoveredVia, search, sort]);
+  }, [statusFilter, roleClass, minMatchScore, discoveredVia, search, sortBy, sortDir]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -85,6 +111,20 @@ export default function JobListPage() {
     return () => observer.disconnect();
   }, [hasMore, loading, jobs.length, loadPage]);
 
+  useEffect(() => () => clearInterval(bulkPollRef.current), []);
+
+  // Clicking the already-active column flips direction; clicking a new one
+  // starts it at descending (matches the old default sort: best match /
+  // most recent first).
+  function handleSort(column) {
+    if (column === sortBy) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(column);
+      setSortDir("desc");
+    }
+  }
+
   function toggleStatusFilter(value) {
     setStatusFilter((prev) =>
       prev.includes(value) ? prev.filter((s) => s !== value) : [...prev, value]
@@ -93,6 +133,71 @@ export default function JobListPage() {
 
   function updateLocalJob(jobId, patch) {
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...patch } : j)));
+  }
+
+  function toggleRow(jobId) {
+    setSelectAllMatching(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(jobId)) next.delete(jobId);
+      else next.add(jobId);
+      return next;
+    });
+  }
+
+  function toggleHeader() {
+    setSelectAllMatching(false);
+    setSelectedIds((prev) => (prev.size === jobs.length ? new Set() : new Set(jobs.map((j) => j.id))));
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set());
+    setSelectAllMatching(false);
+  }
+
+  const selectionCount = selectAllMatching ? total ?? 0 : selectedIds.size;
+
+  function selectionBody() {
+    return selectAllMatching ? { filters: currentFilters() } : { job_ids: [...selectedIds] };
+  }
+
+  async function handleBulkStatus() {
+    setBulkBusy(true);
+    setError(null);
+    try {
+      await patchJson("/api/jobs/bulk-status", { ...selectionBody(), status: bulkStatus });
+      clearSelection();
+      loadPage(0, { append: false });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  function pollBulkRun(runType) {
+    bulkPollRef.current = setInterval(() => {
+      getJson(`/api/agent-runs/${runType}`).then((run) => {
+        setBulkRun({ run_type: runType, ...run });
+        if (run.status !== "running") {
+          clearInterval(bulkPollRef.current);
+          bulkPollRef.current = null;
+          clearSelection();
+          loadPage(0, { append: false });
+        }
+      });
+    }, 2000);
+  }
+
+  async function startBulkRun(runType) {
+    setError(null);
+    try {
+      const started = await postJson(`/api/agent-runs/${runType}`, selectionBody());
+      setBulkRun({ run_type: runType, ...started });
+      pollBulkRun(runType);
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   return (
@@ -166,22 +271,86 @@ export default function JobListPage() {
           onChange={(e) => setSearch(e.target.value)}
           className="w-56"
         />
-
-        <Select value={sort} onValueChange={setSort}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="match_score">Sort: match score</SelectItem>
-            <SelectItem value="first_seen_at">Sort: first seen</SelectItem>
-          </SelectContent>
-        </Select>
       </div>
+
+      {(selectionCount > 0 || bulkRun?.status === "running") && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3">
+          <span className="text-sm font-medium">
+            {selectAllMatching
+              ? `All ${total ?? 0} matching job${total === 1 ? "" : "s"} selected`
+              : `${selectionCount} selected`}
+          </span>
+
+          {!selectAllMatching && selectedIds.size === jobs.length && jobs.length < (total ?? 0) && (
+            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setSelectAllMatching(true)}>
+              Select all {total} matching filters
+            </Button>
+          )}
+
+          <div className="flex items-center gap-2">
+            <Select value={bulkStatus} onValueChange={setBulkStatus}>
+              <SelectTrigger size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUSES.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {s}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" variant="outline" disabled={bulkBusy} onClick={handleBulkStatus}>
+              Set status
+            </Button>
+          </div>
+
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={bulkRun?.status === "running"}
+            onClick={() => startBulkRun("job_repull")}
+          >
+            Re-pull
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={bulkRun?.status === "running"}
+            onClick={() => startBulkRun("job_rematch")}
+          >
+            Re-match
+          </Button>
+
+          {bulkRun?.status === "running" && (
+            <span className="text-sm text-muted-foreground">{bulkRun.progress ?? "Working..."}</span>
+          )}
+          {bulkRun?.status === "done" && (
+            <span className="text-sm text-muted-foreground">
+              {bulkRun.run_type === "job_repull"
+                ? `${bulkRun.result_summary?.refreshed ?? 0} refreshed, ${bulkRun.result_summary?.failed ?? 0} failed`
+                : `${bulkRun.result_summary?.matched ?? 0} matched, ${bulkRun.result_summary?.failed ?? 0} failed`}
+            </span>
+          )}
+
+          <Button size="sm" variant="ghost" onClick={clearSelection}>
+            Clear
+          </Button>
+        </div>
+      )}
 
       <JobResultsTable
         jobs={jobs}
         onJobUpdate={updateLocalJob}
         emptyMessage={loading ? "Loading..." : "No jobs match these filters."}
+        selectable
+        selectedIds={selectAllMatching ? new Set(jobs.map((j) => j.id)) : selectedIds}
+        onToggleRow={toggleRow}
+        headerChecked={selectAllMatching || (jobs.length > 0 && selectedIds.size === jobs.length)}
+        onToggleHeader={toggleHeader}
+        sortBy={sortBy}
+        sortDir={sortDir}
+        onSort={handleSort}
       />
 
       <div ref={sentinelRef} className="h-1" />

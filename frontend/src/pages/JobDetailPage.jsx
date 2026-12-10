@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { getJson, patchJson, postJson } from "../api";
-import { matchScoreClass, statusDotClass } from "@/lib/jobVisuals";
+import { availabilityBadge, matchScoreClass, skillMatchClass, statusDotClass, SKILL_MATCH_LABELS } from "@/lib/jobVisuals";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,17 +17,40 @@ import {
 
 const STATUSES = ["new", "reviewed", "applied", "rejected", "archived"];
 
+function SkillList({ title, skills }) {
+  if (skills.length === 0) return null;
+  return (
+    <div>
+      <h3 className="mb-1 font-medium">{title}</h3>
+      <ul className="space-y-1">
+        {skills.map((s, i) => (
+          <li key={i} className="flex items-start gap-2">
+            <span className={`shrink-0 font-medium ${skillMatchClass(s.match_status)}`}>
+              {s.match_status ? SKILL_MATCH_LABELS[s.match_status] : "Not yet matched"}
+            </span>
+            <span>
+              {s.skill}
+              {s.match_notes && <span className="text-muted-foreground"> -- {s.match_notes}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function JobDetailPage() {
   const { jobId } = useParams();
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
 
-  const [rejecting, setRejecting] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
-
   const [feedbackText, setFeedbackText] = useState("");
   const [feedbackRating, setFeedbackRating] = useState("");
   const [savingFeedback, setSavingFeedback] = useState(false);
+
+  const [repulling, setRepulling] = useState(false);
+  const [rematching, setRematching] = useState(false);
+  const [fullTextOpen, setFullTextOpen] = useState(false);
 
   function loadJob() {
     return getJson(`/api/jobs/${jobId}`)
@@ -43,29 +66,12 @@ export default function JobDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
 
+  // No reason required for any status, including rejected -- feedback is
+  // always a separate, optional action (below).
   async function handleStatusChange(newStatus) {
-    if (newStatus === "rejected") {
-      setRejecting(true);
-      setRejectReason("");
-      return;
-    }
     try {
       await patchJson(`/api/jobs/${jobId}/status`, { status: newStatus });
       setJob((prev) => ({ ...prev, status: newStatus }));
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  async function confirmReject() {
-    try {
-      await patchJson(`/api/jobs/${jobId}/status`, {
-        status: "rejected",
-        feedback_text: rejectReason,
-      });
-      setRejecting(false);
-      setRejectReason("");
-      await loadJob();
     } catch (err) {
       setError(err.message);
     }
@@ -88,6 +94,32 @@ export default function JobDetailPage() {
     }
   }
 
+  async function handleRepull() {
+    setRepulling(true);
+    setError(null);
+    try {
+      await postJson(`/api/jobs/${jobId}/repull`, {});
+      await loadJob();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRepulling(false);
+    }
+  }
+
+  async function handleRematch() {
+    setRematching(true);
+    setError(null);
+    try {
+      await postJson(`/api/jobs/${jobId}/rematch`, {});
+      await loadJob();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRematching(false);
+    }
+  }
+
   if (error && !job) {
     return (
       <PageShell>
@@ -104,6 +136,10 @@ export default function JobDetailPage() {
     );
   }
 
+  const badge = availabilityBadge(job.availability_status);
+  const requiredSkills = job.skills.filter((s) => s.kind === "required");
+  const niceToHaveSkills = job.skills.filter((s) => s.kind === "nice_to_have");
+
   return (
     <PageShell>
       <Link to="/" className="mb-4 inline-block text-sm text-muted-foreground hover:text-foreground">
@@ -112,10 +148,17 @@ export default function JobDetailPage() {
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
       <div className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight">{job.title}</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">{job.title}</h1>
+          {badge && <Badge className={badge.className}>{badge.label}</Badge>}
+        </div>
         <p className="mt-1 text-sm text-muted-foreground">
           {job.company ?? "Unknown company"} &middot; {job.location ?? "Location unknown"}
+          {job.salary && <> &middot; {job.salary}</>}
         </p>
+        {job.availability_note && (
+          <p className="mt-1 text-sm text-muted-foreground">{job.availability_note}</p>
+        )}
         {job.url && (
           <a
             href={job.url}
@@ -129,7 +172,7 @@ export default function JobDetailPage() {
       </div>
 
       <Card className="mb-6">
-        <CardContent className="flex flex-col gap-3">
+        <CardContent className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">Status</span>
             <span className={`size-2 shrink-0 rounded-full ${statusDotClass(job.status)}`} aria-hidden="true" />
@@ -146,21 +189,17 @@ export default function JobDetailPage() {
               </SelectContent>
             </Select>
           </div>
-          {rejecting && (
-            <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3">
-              <strong className="text-sm">Why reject this job?</strong>
-              <Input
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                className="w-72"
-              />
-              <Button size="sm" disabled={!rejectReason} onClick={confirmReject}>
-                Confirm reject
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setRejecting(false)}>
-                Cancel
-              </Button>
-            </div>
+
+          <Button size="sm" variant="outline" disabled={repulling} onClick={handleRepull}>
+            {repulling ? "Re-pulling..." : "Re-pull"}
+          </Button>
+          <Button size="sm" variant="outline" disabled={rematching} onClick={handleRematch}>
+            {rematching ? "Re-matching..." : "Re-match"}
+          </Button>
+          {job.extracted_at && (
+            <span className="text-xs text-muted-foreground">
+              Last pulled {new Date(job.extracted_at).toLocaleString()}
+            </span>
           )}
         </CardContent>
       </Card>
@@ -169,12 +208,20 @@ export default function JobDetailPage() {
         <CardHeader>
           <CardTitle>Match</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-1 text-sm">
+        <CardContent className="space-y-3 text-sm">
           <p>
             Score: <span className={matchScoreClass(job.match_score)}>{job.match_score ?? "Not yet analyzed"}</span>
           </p>
           <p>Role class: {job.role_class ?? "-"}</p>
           {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
+          {job.analyzed_at && (
+            <p className="text-xs text-muted-foreground">
+              Last matched {new Date(job.analyzed_at).toLocaleString()}
+            </p>
+          )}
+
+          <SkillList title="Required skills" skills={requiredSkills} />
+          <SkillList title="Nice to have" skills={niceToHaveSkills} />
         </CardContent>
       </Card>
 
@@ -194,6 +241,18 @@ export default function JobDetailPage() {
             <div>
               <h3 className="mb-1 font-medium">Requirements</h3>
               <p className="whitespace-pre-wrap">{job.requirements}</p>
+            </div>
+          )}
+          {job.full_text && (
+            <div>
+              <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setFullTextOpen((v) => !v)}>
+                {fullTextOpen ? "Hide full posting text" : "Show full posting text"}
+              </Button>
+              {fullTextOpen && (
+                <p className="mt-2 max-h-96 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted/40 p-3 text-xs">
+                  {job.full_text}
+                </p>
+              )}
             </div>
           )}
         </CardContent>
@@ -233,7 +292,7 @@ export default function JobDetailPage() {
                 <li key={f.id}>
                   <span className="text-muted-foreground">
                     {new Date(f.created_at).toLocaleString()}
-                    {f.rating != null ? ` (rating: ${f.rating})` : ""}
+                    {f.rating != null ? ` (rating: ${f.rating}/5)` : ""}
                   </span>{" "}
                   &mdash; {f.feedback}
                 </li>
