@@ -144,7 +144,11 @@ def fetch_page_text(url: str) -> str:
 
 
 def extract_fields_from_text(page_text: str) -> JobExtraction:
-    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(JobExtraction)
+    # method="json_schema": see candidate_analysis_agent.py's comment on why
+    # not the default "function_calling" on this model.
+    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(
+        JobExtraction, method="json_schema"
+    )
     langfuse_handler = CallbackHandler()
     result: JobExtraction = model.invoke(
         [

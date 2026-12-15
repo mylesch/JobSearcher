@@ -135,7 +135,11 @@ def run_candidate_match(job_id: str) -> dict:
         context_parts.append(calibration_context)
     context = "\n\n".join(context_parts)
 
-    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(MatchOutput)
+    # method="json_schema": see candidate_analysis_agent.py's comment on why
+    # not the default "function_calling" on this model.
+    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(
+        MatchOutput, method="json_schema"
+    )
     langfuse_handler = CallbackHandler()
     result: MatchOutput = model.invoke(
         [

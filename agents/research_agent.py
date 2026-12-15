@@ -75,7 +75,11 @@ def _extract_hits(candidates: list[dict]) -> list[JobHit]:
     if not candidates:
         return []
 
-    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(ExtractionBatch)
+    # method="json_schema": see candidate_analysis_agent.py's comment on why
+    # not the default "function_calling" on this model.
+    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(
+        ExtractionBatch, method="json_schema"
+    )
     langfuse_handler = CallbackHandler()
     by_index: dict[int, ExtractedResult] = {}
 

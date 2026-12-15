@@ -75,7 +75,14 @@ def run_candidate_analysis_agent() -> dict:
 
     context = _build_candidate_context(user, documents)
 
-    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(KeywordRecommendationOutput)
+    # method="json_schema": claude-sonnet-5-5 doesn't support forced tool
+    # choice, so the default "function_calling" method falls back to an
+    # unforced tool call and raises OutputParserException outright if the
+    # model doesn't happen to call it -- json_schema uses Claude's own
+    # structured-output feature instead, which doesn't depend on that.
+    model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(
+        KeywordRecommendationOutput, method="json_schema"
+    )
     langfuse_handler = CallbackHandler()
     result: KeywordRecommendationOutput = model.invoke(
         [
