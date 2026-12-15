@@ -80,7 +80,9 @@ def _parse_email_date(raw_date: str) -> datetime | None:
         return None
 
 
-def _extract_job_fields(candidates: list[dict]) -> list[ExtractedJobField | None]:
+def _extract_job_fields(
+    candidates: list[dict], on_progress: Callable[[str], None] | None = None
+) -> list[ExtractedJobField | None]:
     """Batched structured extraction over already-identified job link candidates.
 
     Returns one entry per candidate, in order; None where the model didn't
@@ -93,8 +95,9 @@ def _extract_job_fields(candidates: list[dict]) -> list[ExtractedJobField | None
     model = ChatAnthropic(model="claude-sonnet-5-5").with_structured_output(ExtractionBatch)
     langfuse_handler = CallbackHandler()
     by_index: dict[int, ExtractedJobField] = {}
+    total = len(candidates)
 
-    for start in range(0, len(candidates), _EXTRACTION_BATCH_SIZE):
+    for start in range(0, total, _EXTRACTION_BATCH_SIZE):
         batch = candidates[start : start + _EXTRACTION_BATCH_SIZE]
         items = "\n\n".join(
             f"[{i}] Email subject: {c['subject']!r}\n"
@@ -113,10 +116,13 @@ def _extract_job_fields(candidates: list[dict]) -> list[ExtractedJobField | None
             )
         except Exception:
             logger.warning("Extraction batch starting at %d failed; falling back to link text for it", start, exc_info=True)
-            continue
-        for job in batch_result.jobs:
-            if 0 <= job.index < len(batch):
-                by_index[start + job.index] = job
+            batch_result = None
+        if batch_result is not None:
+            for job in batch_result.jobs:
+                if 0 <= job.index < len(batch):
+                    by_index[start + job.index] = job
+        if on_progress:
+            on_progress(f"extracting details: {min(start + len(batch), total)} of {total} job link(s)...")
 
     get_client().flush()
     return [by_index.get(i) for i in range(len(candidates))]
@@ -164,12 +170,10 @@ def run_email_job_agent(
     ):
         all_seen_message_ids |= batch.seen_message_ids
 
-        if batch.candidates:
-            report(
-                f"Search {batch.query_index} of {batch.total_queries}: "
-                f"extracting details for {len(batch.candidates)} job link(s)..."
-            )
-        extracted = _extract_job_fields(batch.candidates)
+        extracted = _extract_job_fields(
+            batch.candidates,
+            on_progress=lambda msg: report(f"Search {batch.query_index} of {batch.total_queries}: {msg}"),
+        )
 
         batch_hits: list[EmailJobHit] = []
         for candidate, fields in zip(batch.candidates, extracted):
@@ -229,11 +233,12 @@ def run_email_job_agent(
             # matched -- a re-sighted job is never auto re-extracted/
             # re-matched, see docs/database-schema.md.
             if newly_inserted_ids:
-                report(
-                    f"Search {batch.query_index} of {batch.total_queries}: "
-                    f"analyzing {len(newly_inserted_ids)} new job(s)..."
-                )
-                for job_id in newly_inserted_ids:
+                total_new = len(newly_inserted_ids)
+                for i, job_id in enumerate(newly_inserted_ids, start=1):
+                    report(
+                        f"Search {batch.query_index} of {batch.total_queries}: "
+                        f"analyzing {i} of {total_new} new job(s)..."
+                    )
                     run_extraction_and_match(job_id)
 
             try:

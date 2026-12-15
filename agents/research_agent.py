@@ -199,8 +199,9 @@ def run_web_search_ingest(
             # matched -- a re-sighted job is never auto re-extracted/
             # re-matched, see docs/database-schema.md.
             if newly_inserted_ids:
-                report(f"Search {i} of {total}: analyzing {len(newly_inserted_ids)} new job(s)...")
-                for job_id in newly_inserted_ids:
+                total_new = len(newly_inserted_ids)
+                for j, job_id in enumerate(newly_inserted_ids, start=1):
+                    report(f"Search {i} of {total}: analyzing {j} of {total_new} new job(s)...")
                     run_extraction_and_match(job_id)
 
         all_hits.extend(hits)
