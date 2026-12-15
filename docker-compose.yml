@@ -30,6 +30,15 @@ services:
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      # .env's LANGFUSE_BASE_URL is http://localhost:3000, correct for
+      # running agents directly on the host but not from in here -- this
+      # container's own "localhost" isn't the host machine's, so that URL
+      # was silently unreachable (connection refused) the whole time since
+      # the backend got dockerized, with every trace export failing. Langfuse
+      # itself runs in Docker Desktop too (its own compose stack, separate
+      # from this project's), published on the host's port 3000; from inside
+      # a container, Docker Desktop's host.docker.internal reaches that.
+      LANGFUSE_BASE_URL: http://host.docker.internal:3000
     ports:
       - "8000:8000"
     volumes:
