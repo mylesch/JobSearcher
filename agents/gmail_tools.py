@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import httplib2
 from bs4 import BeautifulSoup
+from google.auth.exceptions import RefreshError
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build as build_api_resource
 from googleapiclient.errors import HttpError
@@ -233,11 +234,27 @@ def _extract_links(html: str, limit: int = _MAX_LINKS_PER_EMAIL) -> list[dict]:
 
 
 def build_gmail_credentials():
-    return get_google_credentials(
-        scopes=GMAIL_SCOPES,
-        token_file=os.getenv("GMAIL_TOKEN_PATH", "token.json"),
-        client_secrets_file=os.getenv("GMAIL_CREDENTIALS_PATH", "credentials.json"),
-    )
+    token_file = os.getenv("GMAIL_TOKEN_PATH", "token.json")
+    try:
+        return get_google_credentials(
+            scopes=GMAIL_SCOPES,
+            token_file=token_file,
+            client_secrets_file=os.getenv("GMAIL_CREDENTIALS_PATH", "credentials.json"),
+        )
+    except RefreshError as exc:
+        # get_google_credentials only calls creds.refresh(), never the
+        # interactive re-consent flow, once a token_file already exists --
+        # so a revoked/expired refresh token (e.g. a Google Cloud OAuth
+        # client still in "Testing" status, where grants expire after 7
+        # days) surfaces as this raw, unattributed Google error instead of
+        # pointing at the file or explaining the fix. Name both here so it
+        # doesn't have to be re-diagnosed next time.
+        raise RuntimeError(
+            f"Gmail authorization in {token_file!r} has expired or been revoked "
+            f"({exc}). Run `python scripts/gmail_reauth.py` on your host machine "
+            "(not in Docker -- it needs to open a browser) to re-consent and "
+            "regenerate it."
+        ) from exc
 
 
 def build_gmail_client() -> "_GmailClient":
@@ -473,6 +490,14 @@ def iter_job_posting_batches(
         total_ids = len(message_ids)
         for i, message_id in enumerate(message_ids, start=1):
             if message_id in skip_ids:
+                # Already processed (jobs persisted) in an earlier run, but
+                # the query's own -label: exclusion didn't catch it -- the
+                # Gmail label never got applied that time (e.g. the backend
+                # process was killed/reloaded between record_processed_emails'
+                # commit and mark_processed succeeding). Still mark it seen
+                # so mark_processed retries just the label below -- no need
+                # to re-fetch or re-extract, that part already succeeded.
+                seen_message_ids.add(message_id)
                 continue
             if on_progress and total_ids and (i == 1 or i % 5 == 0 or i == total_ids):
                 on_progress(f"Search {q_index} of {total}: fetched {i} of {total_ids} email(s)...")
