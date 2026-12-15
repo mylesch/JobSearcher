@@ -7,6 +7,15 @@ from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 import psycopg
 from psycopg.types.json import Json
 
+
+def _strip_nul(value: str | None) -> str | None:
+    """Postgres text columns reject NUL (0x00) bytes outright -- a whole
+    UPDATE fails, persisting nothing, if even one field has one. A garbled
+    page fetch (e.g. a binary/PDF response misread as HTML) is the
+    realistic source, not anything a well-formed job posting would ever
+    contain, so dropping the byte is safe rather than lossy in practice."""
+    return value.replace("\x00", "") if value else value
+
 # Query params that are purely tracking noise added by email/link-wrapping
 # services (not part of a posting's identity) -- stripped so the same job
 # linked from different emails still dedupes to one row. Anything else
@@ -124,11 +133,53 @@ def upsert_job(
     return str(job_id), inserted
 
 
-def get_job_url(conn: psycopg.Connection, *, job_id: str) -> str | None:
+def get_job_fetch_context(conn: psycopg.Connection, *, job_id: str) -> dict | None:
+    """What the Job Extraction Agent needs to (re-)fetch a job: its URL,
+    plus the title/company already on the row (set by the Job Matcher at
+    persist time) -- these seed the ATS/Tavily fallback tiers, which run
+    before any page is actually fetched."""
     with conn.cursor() as cur:
-        cur.execute("SELECT url FROM jobs WHERE id = %s", (job_id,))
+        cur.execute("SELECT url, title, company FROM jobs WHERE id = %s", (job_id,))
         row = cur.fetchone()
-        return row[0] if row else None
+        if row is None:
+            return None
+        return {"url": row[0], "title": row[1], "company": row[2]}
+
+
+def mark_job_needs_manual_fetch(conn: psycopg.Connection, *, job_id: str, note: str) -> None:
+    """Flags a job as having exhausted every automated fetch tier -- surfaced
+    on the Needs Manual Fetch page. Any later successful extraction (any
+    tier/source) clears this again via save_job_extraction."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE jobs
+            SET extraction_state = 'needs_manual_fetch',
+                extraction_note = %(note)s,
+                extraction_failed_at = now()
+            WHERE id = %(job_id)s
+            """,
+            {"job_id": job_id, "note": note},
+        )
+
+
+def resolve_job_id_by_linkedin_job_id(conn: psycopg.Connection, *, linkedin_job_id: str) -> str | None:
+    """Matches the numeric id the browser extension parses out of a LinkedIn
+    job page's URL against a job currently flagged needs_manual_fetch.
+    Anchored regex, not a bare substring match, so job id "123" can't
+    false-positive against a URL containing ".../jobs/view/4123/"."""
+    with conn.cursor() as cur:
+        cur.execute(
+            r"""
+            SELECT id FROM jobs
+            WHERE extraction_state = 'needs_manual_fetch'
+              AND url ~ ('/jobs/view/' || %(linkedin_job_id)s || '(/|\?|$)')
+            LIMIT 1
+            """,
+            {"linkedin_job_id": linkedin_job_id},
+        )
+        row = cur.fetchone()
+        return str(row[0]) if row else None
 
 
 def _replace_job_skills(conn: psycopg.Connection, *, job_id: str, skills: list[dict]) -> None:
@@ -138,6 +189,7 @@ def _replace_job_skills(conn: psycopg.Connection, *, job_id: str, skills: list[d
     from the last Candidate Match run; a genuinely new skill starts
     unmatched; a skill no longer present is deleted. See the design note
     in docs/database-schema.md."""
+    skills = [{**s, "skill": _strip_nul(s["skill"])} for s in skills]
     with conn.cursor() as cur:
         cur.execute("SELECT id, skill FROM job_skills WHERE job_id = %s", (job_id,))
         existing_by_text = {text.strip().lower(): row_id for row_id, text in cur.fetchall()}
@@ -177,11 +229,32 @@ def save_job_extraction(
     availability_note: str | None,
     full_text: str,
     skills: list[dict],
+    extraction_source: str,
+    extraction_source_url: str | None = None,
 ) -> None:
     """Persists the Job Extraction Agent's output (initial pull, or a later
     "Re-pull"). title/company/location only overwrite what's already there
     when the page actually gave a value -- a prior search-snippet-derived
-    value isn't blanked out just because the full page didn't repeat it."""
+    value isn't blanked out just because the full page didn't repeat it.
+    Any successful call -- from any fetch tier -- resets extraction_state
+    to 'ok' and clears extraction_note/extraction_failed_at, so a job
+    flagged needs_manual_fetch is automatically un-flagged the next time
+    extraction succeeds, whether that's a new tier working or a manual
+    submission.
+
+    A posting found 'closed' also auto-archives the job's own status --
+    but only out of 'new'/'reviewed': once the candidate has already acted
+    on it ('applied'/'rejected'), a listing closing later shouldn't quietly
+    overwrite that decision, and 'archived' is left alone as a no-op."""
+    title = _strip_nul(title)
+    company = _strip_nul(company)
+    location = _strip_nul(location)
+    overview = _strip_nul(overview)
+    salary = _strip_nul(salary)
+    responsibilities = _strip_nul(responsibilities)
+    requirements = _strip_nul(requirements)
+    availability_note = _strip_nul(availability_note)
+    full_text = _strip_nul(full_text)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -197,7 +270,17 @@ def save_job_extraction(
                 availability_status = %(availability_status)s::job_availability,
                 availability_note = %(availability_note)s,
                 full_text = %(full_text)s,
-                extracted_at = now()
+                extraction_source = %(extraction_source)s::job_extraction_source,
+                extraction_source_url = %(extraction_source_url)s,
+                extraction_state = 'ok',
+                extraction_note = NULL,
+                extraction_failed_at = NULL,
+                extracted_at = now(),
+                status = CASE
+                    WHEN %(availability_status)s = 'closed' AND status IN ('new', 'reviewed')
+                    THEN 'archived'::job_status
+                    ELSE status
+                END
             WHERE id = %(job_id)s
             """,
             {
@@ -213,6 +296,8 @@ def save_job_extraction(
                 "availability_status": availability_status,
                 "availability_note": availability_note,
                 "full_text": full_text,
+                "extraction_source": extraction_source,
+                "extraction_source_url": extraction_source_url,
             },
         )
     _replace_job_skills(conn, job_id=job_id, skills=skills)
@@ -638,12 +723,15 @@ def update_search_draft(conn: psycopg.Connection, *, user_id: str, channel: str,
 
 # Most recent job_feedback.rating that isn't null -- the candidate's
 # "current rating" for a job, per docs/database-schema.md (a column of its
-# own would duplicate what feedback already models as a history).
-_CURRENT_RATING_SELECT = """(
+# own would duplicate what feedback already models as a history). Split
+# into a bare expression and an aliased one so the same subquery can also
+# be used as a sort key (see _SORTABLE_COLUMNS) without repeating it.
+_CURRENT_RATING_EXPR = """(
     SELECT f.rating FROM job_feedback f
     WHERE f.job_id = jobs.id AND f.rating IS NOT NULL
     ORDER BY f.created_at DESC LIMIT 1
-) AS current_rating"""
+)"""
+_CURRENT_RATING_SELECT = f"{_CURRENT_RATING_EXPR} AS current_rating"
 
 
 def _jobs_where(
@@ -653,6 +741,7 @@ def _jobs_where(
     min_match_score: float | None,
     discovered_via: str | None,
     search: str | None,
+    extraction_state: str | None = None,
 ) -> tuple[str, dict]:
     """Shared WHERE-clause builder for list_jobs and list_job_ids (the
     latter used to resolve a Jobs page "select all matching filters" bulk
@@ -675,6 +764,9 @@ def _jobs_where(
     if search:
         where.append("(title ILIKE %(search)s OR company ILIKE %(search)s)")
         params["search"] = f"%{search}%"
+    if extraction_state:
+        where.append("extraction_state = %(extraction_state)s")
+        params["extraction_state"] = extraction_state
 
     where_clause = f"WHERE {' AND '.join(where)}" if where else ""
     return where_clause, params
@@ -691,6 +783,7 @@ _SORTABLE_COLUMNS = {
     "status": "status",
     "discovered_via": "discovered_via",
     "first_seen_at": "first_seen_at",
+    "current_rating": _CURRENT_RATING_EXPR,
 }
 
 
@@ -702,6 +795,7 @@ def list_jobs(
     min_match_score: float | None = None,
     discovered_via: str | None = None,
     search: str | None = None,
+    extraction_state: str | None = None,
     sort_by: str = "match_score",
     sort_dir: str = "desc",
     limit: int = 50,
@@ -714,6 +808,7 @@ def list_jobs(
         min_match_score=min_match_score,
         discovered_via=discovered_via,
         search=search,
+        extraction_state=extraction_state,
     )
     order_column = _SORTABLE_COLUMNS.get(sort_by, "match_score")
     order_dir = "ASC" if sort_dir == "asc" else "DESC"
@@ -723,7 +818,7 @@ def list_jobs(
             f"""
             SELECT id, title, company, location, match_score, status,
                    discovered_via, first_seen_at, availability_status,
-                   {_CURRENT_RATING_SELECT}
+                   {_CURRENT_RATING_SELECT}, salary, extraction_state, extraction_note
             FROM jobs
             {where_clause}
             ORDER BY {order_column} {order_dir} NULLS LAST, id
@@ -754,6 +849,9 @@ def list_jobs(
                 "first_seen_at": row[7].isoformat(),
                 "availability_status": row[8],
                 "current_rating": row[9],
+                "salary": row[10],
+                "extraction_state": row[11],
+                "extraction_note": row[12],
             }
             for row in rows
         ],
@@ -770,6 +868,7 @@ def list_job_ids(
     min_match_score: float | None = None,
     discovered_via: str | None = None,
     search: str | None = None,
+    extraction_state: str | None = None,
 ) -> list[str]:
     """Every job id matching these filters, with no limit/offset -- resolves
     a Jobs page "select all matching filters" bulk action to a concrete,
@@ -781,6 +880,7 @@ def list_job_ids(
         min_match_score=min_match_score,
         discovered_via=discovered_via,
         search=search,
+        extraction_state=extraction_state,
     )
     with conn.cursor() as cur:
         cur.execute(f"SELECT id FROM jobs {where_clause}", params)
@@ -799,7 +899,7 @@ def get_jobs_by_ids(conn: psycopg.Connection, *, job_ids: list[str]) -> list[dic
             f"""
             SELECT id, title, company, location, match_score, status,
                    discovered_via, first_seen_at, availability_status,
-                   {_CURRENT_RATING_SELECT}
+                   {_CURRENT_RATING_SELECT}, salary, extraction_state, extraction_note
             FROM jobs
             WHERE id = ANY(%s)
             ORDER BY first_seen_at DESC
@@ -818,6 +918,9 @@ def get_jobs_by_ids(conn: psycopg.Connection, *, job_ids: list[str]) -> list[dic
                 "first_seen_at": row[7].isoformat(),
                 "availability_status": row[8],
                 "current_rating": row[9],
+                "salary": row[10],
+                "extraction_state": row[11],
+                "extraction_note": row[12],
             }
             for row in cur.fetchall()
         ]
@@ -877,7 +980,9 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
             SELECT id, title, company, location, url, overview, salary, responsibilities,
                    requirements, full_text, role_class, availability_status,
                    availability_note, match_score, match_rationale, status,
-                   discovered_via, first_seen_at, last_seen_at, extracted_at, analyzed_at
+                   discovered_via, first_seen_at, last_seen_at, extracted_at, analyzed_at,
+                   extraction_state, extraction_source, extraction_note, extraction_failed_at,
+                   extraction_source_url
             FROM jobs
             WHERE id = %s
             """,
@@ -908,6 +1013,11 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
             "last_seen_at": row[18].isoformat(),
             "extracted_at": row[19].isoformat() if row[19] else None,
             "analyzed_at": row[20].isoformat() if row[20] else None,
+            "extraction_state": row[21],
+            "extraction_source": row[22],
+            "extraction_note": row[23],
+            "extraction_failed_at": row[24].isoformat() if row[24] else None,
+            "extraction_source_url": row[25],
         }
 
         cur.execute(
@@ -1075,7 +1185,7 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
             f"""
             SELECT id, title, company, location, match_score, status,
                    discovered_via, first_seen_at, availability_status,
-                   {_CURRENT_RATING_SELECT},
+                   {_CURRENT_RATING_SELECT}, salary,
                    EXISTS (
                        SELECT 1 FROM job_sightings s
                        WHERE s.job_id = jobs.id
@@ -1104,7 +1214,8 @@ def list_jobs_for_agent_run(conn: psycopg.Connection, *, agent_run_id: str) -> l
                 "first_seen_at": row[7].isoformat(),
                 "availability_status": row[8],
                 "current_rating": row[9],
-                "is_new": row[10],
+                "salary": row[10],
+                "is_new": row[11],
             }
             for row in cur.fetchall()
         ]

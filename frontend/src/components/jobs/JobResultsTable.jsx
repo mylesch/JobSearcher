@@ -33,6 +33,7 @@ const SORT_KEYS = {
   Company: "company",
   Location: "location",
   Match: "match_score",
+  Priority: "current_rating",
   Status: "status",
   Via: "discovered_via",
   "First seen": "first_seen_at",
@@ -117,7 +118,7 @@ export function JobResultsTable({
   // (e.g. the full Job List), where "duplicate within this run" doesn't
   // apply and every row renders normally.
   const hasDuplicates = jobs.some((job) => job.is_new === false);
-  const columnCount = (selectable ? 1 : 0) + 7;
+  const columnCount = (selectable ? 1 : 0) + 9;
 
   return (
     <div className="overflow-x-auto rounded-lg border bg-card shadow-sm">
@@ -139,7 +140,9 @@ export function JobResultsTable({
             <SortableHead label="Title" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
             <SortableHead label="Company" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
             <SortableHead label="Location" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
+            <TableHead>Salary</TableHead>
             <SortableHead label="Match" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
+            <SortableHead label="Priority" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
             <SortableHead label="Status" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
             <SortableHead label="Via" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
             <SortableHead label="First seen" sortBy={sortBy} sortDir={sortDir} onSort={onSort} />
@@ -184,12 +187,13 @@ export function JobResultsTable({
                   <TableCell className="max-w-[10rem] truncate" title={job.location ?? undefined}>
                     {job.location ?? "-"}
                   </TableCell>
+                  <TableCell className="max-w-[10rem] truncate" title={job.salary ?? undefined}>
+                    {job.salary ?? "-"}
+                  </TableCell>
                   <TableCell>
                     <span className={matchScoreClass(job.match_score)}>{job.match_score ?? "-"}</span>
-                    {job.current_rating != null && (
-                      <span className="ml-1.5 text-xs text-muted-foreground">({job.current_rating}/5)</span>
-                    )}
                   </TableCell>
+                  <TableCell>{job.current_rating != null ? `${job.current_rating}/5` : "-"}</TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center gap-1.5">
                       <span

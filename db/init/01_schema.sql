@@ -17,6 +17,21 @@ CREATE TYPE agent_run_type AS ENUM (
     'email_check', 'web_search', 'candidate_analysis', 'job_repull', 'job_rematch'
 );
 CREATE TYPE agent_run_status AS ENUM ('running', 'done', 'failed');
+-- Whether the Job Extraction Agent's last attempt on this job succeeded or
+-- exhausted every automated fetch tier -- see docs/database-schema.md.
+CREATE TYPE job_extraction_state AS ENUM ('ok', 'needs_manual_fetch');
+-- Diagnostic only (not filtered/sorted on): which tier actually produced
+-- the job's current full_text.
+CREATE TYPE job_extraction_source AS ENUM (
+    'direct_fetch',
+    'linkedin_direct',
+    'ats_greenhouse',
+    'ats_lever',
+    'tavily_page',
+    'tavily_snippet',
+    'manual_extension',
+    'manual_paste'
+);
 
 CREATE FUNCTION set_updated_at() RETURNS trigger AS $$
 BEGIN
@@ -133,9 +148,29 @@ CREATE TABLE jobs (
     full_text TEXT,
     role_class role_class,
     -- Set by the Job Extraction Agent; independent of status below, which
-    -- is always user-set. A closed/gone posting doesn't auto-archive.
+    -- is otherwise always user-set -- except that a posting found 'closed'
+    -- here auto-archives status too (out of 'new'/'reviewed' only; see
+    -- save_job_extraction).
     availability_status job_availability NOT NULL DEFAULT 'unknown',
     availability_note TEXT,
+    -- Fetch-pipeline state, independent of both availability_status (the
+    -- posting's own state) and status below (user-driven workflow state).
+    -- 'ok' is the default/steady state, not "already extracted". Any
+    -- successful extraction (any tier, any source) resets this to 'ok' and
+    -- clears extraction_note/extraction_failed_at -- see
+    -- docs/database-schema.md.
+    extraction_state job_extraction_state NOT NULL DEFAULT 'ok',
+    extraction_source job_extraction_source,
+    -- The actual page fetched/searched to produce full_text/overview/etc,
+    -- when that differs from jobs.url itself (e.g. a Tavily or ATS result
+    -- found via the title/company, not the job's own link) -- so "where did
+    -- this text come from" is answerable without guessing from
+    -- extraction_source alone. Null for the direct/linkedin_direct tiers
+    -- (jobs.url already answers it there) and for a manual HTML submission
+    -- (no fetch happened at all).
+    extraction_source_url TEXT,
+    extraction_note TEXT,
+    extraction_failed_at TIMESTAMPTZ,
     match_score NUMERIC(5, 2) CHECK (match_score BETWEEN 0 AND 100),
     match_rationale TEXT,
     status job_status NOT NULL DEFAULT 'new',
@@ -152,6 +187,7 @@ CREATE TABLE jobs (
 CREATE INDEX idx_jobs_recommendation_id ON jobs(recommendation_id);
 CREATE INDEX idx_jobs_status ON jobs(status);
 CREATE INDEX idx_jobs_role_class ON jobs(role_class);
+CREATE INDEX idx_jobs_extraction_state ON jobs(extraction_state) WHERE extraction_state = 'needs_manual_fetch';
 
 CREATE TRIGGER trg_jobs_updated_at
     BEFORE UPDATE ON jobs

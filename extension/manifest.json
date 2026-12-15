@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "JobSearcher LinkedIn Capture",
+  "version": "0.1.0",
+  "description": "Sends the current LinkedIn job page's content to a local JobSearcher backend when its own automated fetch has been blocked.",
+  "action": {
+    "default_title": "Submit this job to JobSearcher",
+    "default_popup": "options.html"
+  },
+  "permissions": ["storage"],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "https://www.linkedin.com/jobs/view/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.linkedin.com/jobs/view/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

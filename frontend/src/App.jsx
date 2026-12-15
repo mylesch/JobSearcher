@@ -3,6 +3,7 @@ import JobListPage from "./pages/JobListPage.jsx";
 import JobDetailPage from "./pages/JobDetailPage.jsx";
 import AddJobsPage from "./pages/AddJobsPage.jsx";
 import CandidateProfilePage from "./pages/CandidateProfilePage.jsx";
+import ManualFetchQueuePage from "./pages/ManualFetchQueuePage.jsx";
 
 export default function App() {
   return (
@@ -11,6 +12,7 @@ export default function App() {
       <Route path="/jobs/:jobId" element={<JobDetailPage />} />
       <Route path="/add-jobs" element={<AddJobsPage />} />
       <Route path="/candidate-profile" element={<CandidateProfilePage />} />
+      <Route path="/manual-fetch" element={<ManualFetchQueuePage />} />
     </Routes>
   );
 }

@@ -13,6 +13,7 @@ class JobFilterSpec(BaseModel):
     min_match_score: float | None = None
     discovered_via: str | None = None
     search: str | None = None
+    extraction_state: str | None = None
 
 
 class JobSelection(BaseModel):
@@ -36,5 +37,6 @@ def resolve_job_ids(conn, selection: JobSelection) -> list[str]:
             min_match_score=f.min_match_score,
             discovered_via=f.discovered_via,
             search=f.search,
+            extraction_state=f.extraction_state,
         )
     raise HTTPException(status_code=400, detail="Provide job_ids or filters")

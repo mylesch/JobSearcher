@@ -27,9 +27,14 @@ router = APIRouter(prefix="/api/agent-runs", tags=["agent-runs"])
 
 
 def _run_bulk_repull(job_ids: list[str], on_progress) -> dict:
-    """Bulk "Re-pull": re-fetches/re-extracts each selected job. Never lets
-    one job's failure (bad URL, page gone) stop the rest -- same
-    best-effort reasoning as run_extraction_and_match for a fresh batch."""
+    """Bulk "Re-pull": re-fetches/re-extracts each selected job, then
+    re-runs Candidate Match against the fresh content -- without this,
+    match_score silently goes stale against content a Re-pull just
+    replaced (see post_job_repull). A re-match failure doesn't count
+    against refreshed/failed, which track extraction only; a re-match can
+    still be retried separately via bulk "Re-match". Never lets one job's
+    failure (bad URL, page gone) stop the rest -- same best-effort
+    reasoning as run_extraction_and_match for a fresh batch."""
     refreshed = failed = 0
     total = len(job_ids)
     for i, job_id in enumerate(job_ids, start=1):
@@ -40,6 +45,11 @@ def _run_bulk_repull(job_ids: list[str], on_progress) -> dict:
         except Exception:
             logger.warning("Bulk re-pull failed for job %s", job_id, exc_info=True)
             failed += 1
+            continue
+        try:
+            run_candidate_match(job_id)
+        except Exception:
+            logger.warning("Candidate Match Agent failed after bulk re-pull for job %s", job_id, exc_info=True)
     return {"refreshed": refreshed, "failed": failed}
 
 

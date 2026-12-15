@@ -27,6 +27,7 @@ graph TD
     JobDetail["Job Detail"]
     AddJob["Add Jobs (Manual URL / Check Emails / Search the Web tabs)"]
     Candidate["Candidate Profile"]
+    ManualFetch["Needs Manual Fetch"]
 
     JobList -->|click a row| JobDetail
     JobDetail -->|back| JobList
@@ -34,6 +35,9 @@ graph TD
     AddJob -->|"view in full list"| JobList
     JobList -->|nav| Candidate
     Candidate -->|nav| JobList
+    JobList -->|nav| ManualFetch
+    ManualFetch -->|nav| JobList
+    ManualFetch -->|click a row| JobDetail
 ```
 
 ## Pages
@@ -43,8 +47,8 @@ graph TD
 **Purpose:** use case "User reviews retrieved jobs" — the main landing page.
 
 **Data shown:** one row per `jobs` record — title, company, location,
-`match_score`, the candidate's current rating (most recent non-null
-`job_feedback.rating`), `status`, an availability badge when
+`salary`, `match_score`, the candidate's current rating (most recent
+non-null `job_feedback.rating`), `status`, an availability badge when
 `availability_status` isn't `open`, `discovered_via`, `first_seen_at`.
 
 **Actions / inputs:**
@@ -72,12 +76,18 @@ graph TD
     to every selected job; no reason required even for Rejected.
   - **Re-pull** — re-runs the Job Extraction Agent on every selected job
     (re-fetches the page, refreshes `full_text`/`overview`/
-    `responsibilities`/`job_skills`/`availability_status`). Runs as a
-    background `agent_runs` row (`run_type = job_repull`), same
+    `responsibilities`/`job_skills`/`availability_status`), then re-runs
+    the Candidate Match Agent against that fresh content -- a Re-pull
+    that succeeds but doesn't also re-match would leave `match_score`/
+    `match_rationale` scored against content that no longer exists. A
+    match failure doesn't count against a job's re-pull outcome (the
+    fetch/extraction already succeeded) and can be retried with Re-match.
+    Runs as a background `agent_runs` row (`run_type = job_repull`), same
     running/done/failed + progress pattern as Check Emails/Search the Web.
   - **Re-match** — re-runs the Candidate Match Agent on every selected job
-    (no re-fetch), useful after the candidate's profile has changed.
-    Background `agent_runs` row, `run_type = job_rematch`.
+    (no re-fetch), for when only the candidate's profile has changed and
+    the posting's own content doesn't need refreshing. Background
+    `agent_runs` row, `run_type = job_rematch`.
   - More bulk actions can be added to this bar later without changing the
     selection mechanism.
 - Infinite scroll (not paginated) as the job count grows.
@@ -89,32 +99,61 @@ graph TD
 
 **Purpose:** use case "User reviews retrieved jobs and provides feedback".
 
+**Presentation:** opened from any job list (Job List, Add Jobs' result
+tabs, Needs Manual Fetch) as a **dialog over that list**, not a page
+navigation -- the list underneath stays mounted, so its filters, sort,
+scroll position, and bulk-selection checkboxes survive dismissing the
+dialog untouched. Dismiss via the dialog's close button, Escape, or an
+outside click; any of them just closes the dialog, nothing more.
+Reached via a direct link (not from a list) it still renders as an
+ordinary full page instead, since there's no list underneath to overlay --
+same content either way.
+
 **Data shown:** full `jobs` record (overview, `salary` when the posting
 states one, responsibilities, requirements, `role_class`, `match_score`,
 `match_rationale`, an availability badge + `availability_note` when not
 `open`, link to `url`),
-the `job_skills` breakdown -- required and nice-to-have skills listed
-separately, each showing its `match_status` (matched/gap/unclear) and
-`match_notes` once the Candidate Match Agent has run -- the full extracted
-posting text (`full_text`, collapsed by default, expandable), its
-`job_sightings` history (channel + `seen_at`), and existing `job_feedback`
-entries including each one's rating.
+the `job_skills` breakdown -- required and nice-to-have skills, each as
+its own **table** (columns: skill, `match_status` matched/gap/unclear,
+`match_notes`) once the Candidate Match Agent has run -- the full
+extracted posting text (`full_text`, collapsed by default, expandable),
+its `job_sightings` history (channel + `seen_at`), and existing
+`job_feedback` entries including each one's rating.
 
 **Actions / inputs:**
-- Status control (`new`/`reviewed`/`applied`/`rejected`/`archived`) —
-  no reason required for any status, same as Job List.
-- Feedback: shown as a **history** (a job can pick up a feedback row from
-  Job List and another from here, independently of status), each entry
-  with its free-text note, optional 1-5 rating, and timestamp. New entries
-  append; existing entries aren't edited in place, matching how
-  `job_feedback` is modelled (no `updated_at`).
-- **Re-pull** — re-runs the Job Extraction Agent on just this job.
-  Synchronous (like Manual URL add): the refreshed fields come back in the
-  response, no `agent_runs` row, no polling.
+- **Action bar** — status, the candidate's own 1-5 rating, and a
+  free-text feedback note, combined into a single bar bound to shared
+  state and rendered **twice**: once above the fold and again at the end
+  of the posting, so a reaction right after reading the full text doesn't
+  need a scroll back up.
+  - Status (`new`/`reviewed`/`applied`/`rejected`/`archived`) applies
+    immediately on change, same as Job List -- no reason required for any
+    status.
+  - Rating and feedback text share one "Save" button, which is enabled
+    once either is filled in -- a rating alone, with no note, is a valid
+    submission (`POST /api/jobs/{id}/feedback` with `feedback: ""`).
+    Existing feedback is a **history** (a job can pick up a feedback row
+    from Job List and another from here, independently of status); new
+    entries append, existing ones aren't edited in place, matching how
+    `job_feedback` is modelled (no `updated_at`).
+- **Re-pull** — re-runs the Job Extraction Agent on just this job, then
+  the Candidate Match Agent against the fresh content (same reasoning as
+  bulk Re-pull above). Synchronous (like Manual URL add): the refreshed
+  fields, including the new `match_score`/`match_rationale`, come back in
+  the response, no `agent_runs` row, no polling.
 - **Re-match** — re-runs the Candidate Match Agent on just this job, also
-  synchronous.
+  synchronous, with no re-fetch -- for re-scoring existing content (e.g.
+  after a candidate profile change) without touching extraction.
+- **Needs manual fetch banner** — shown only when `extraction_state =
+  'needs_manual_fetch'`: `extraction_note` plus a paste-HTML box and
+  Submit button (`POST /api/jobs/{id}/manual-fetch`), the generic
+  resolution path for any job on the Needs Manual Fetch page. For a
+  LinkedIn job the browser extension's one-click capture is the easier
+  route (hits a separate endpoint keyed by the LinkedIn job id, not this
+  job id); the paste box is what the extension can't cover -- any other
+  source, or a LinkedIn page the extension isn't installed for.
 - Link out to the original posting.
-- Back to Job List.
+- Back to Job List (full-page view only -- the dialog just dismisses).
 
 ### Add Jobs
 
@@ -256,6 +295,34 @@ the terms to search for.
   everywhere that reads "the latest" recommendation — this page and both
   Add Jobs tabs (if reset to it) — switches to it. The superseded row/
   searches aren't deleted, just no longer the one anything reads.
+
+### Needs Manual Fetch
+
+**Purpose:** fallback for use case "Agents search for available jobs" /
+"Job Extraction Agent" — lists jobs whose automated extraction has
+exhausted every fetch tier (ATS lookup, Tavily search, and -- for
+LinkedIn -- the direct/guest-endpoint chain; see
+[database-schema.md](database-schema.md)'s `extraction_state` design
+note), and gives the user a way to resolve them by hand. Deliberately
+uniform: any job whose extraction permanently fails lands here, not just
+LinkedIn ones.
+
+**Data shown:** same row rendering as Job List (`JobResultsTable`),
+scoped to jobs with `extraction_state = 'needs_manual_fetch'`.
+
+**Actions / inputs:**
+- Same checkbox-per-row/select-all-matching selection as Job List, but
+  with only one bulk action -- **Re-pull**, since retrying the tiered
+  fetch chain is free and self-clears the flag on any job it succeeds
+  on. No bulk status/feedback actions here; those stay on Job List.
+- Click a row -> Job Detail, where the actual resolution happens (below).
+- Reachable from the top nav (`PageShell`), not from Job List, since it's
+  a queue to work through rather than part of the main review flow.
+
+**Open questions:**
+- Whether this page needs its own filters (e.g. by `discovered_via`) once
+  the queue is large enough for that to matter -- not needed at today's
+  expected volume.
 
 ## Out of scope for this doc
 

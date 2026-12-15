@@ -4,6 +4,7 @@ const NAV_ITEMS = [
   { to: "/", label: "Jobs", end: true },
   { to: "/add-jobs", label: "Add Jobs" },
   { to: "/candidate-profile", label: "Candidate Profile" },
+  { to: "/manual-fetch", label: "Needs Manual Fetch" },
 ];
 
 function Nav() {
