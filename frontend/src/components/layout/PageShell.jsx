@@ -10,7 +10,7 @@ const NAV_ITEMS = [
 function Nav() {
   return (
     <header className="sticky top-0 z-20 border-b bg-background/95 backdrop-blur-sm">
-      <div className="mx-auto flex max-w-6xl items-center gap-6 px-6 py-3">
+      <div className="mx-auto flex items-center gap-6 px-6 py-3">
         <span className="flex items-center gap-2 font-semibold tracking-tight">
           <span className="flex size-6 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
             J
@@ -40,11 +40,14 @@ function Nav() {
   );
 }
 
+// No max-width cap, on every page -- just the usual side padding. A fixed
+// cap would still leave whitespace on a wide enough screen, and page
+// width needs to be consistent across pages, not guessed per page.
 export function PageShell({ children }) {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <Nav />
-      <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
+      <main className="mx-auto px-6 py-8">{children}</main>
     </div>
   );
 }

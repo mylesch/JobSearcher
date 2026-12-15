@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { patchJson, postJson } from "../../api";
 import { availabilityBadge, matchScoreClass, statusDotClass } from "@/lib/jobVisuals";
 import { Button } from "@/components/ui/button";
@@ -77,6 +77,7 @@ export function JobResultsTable({
   onSort,
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [feedbackOpenId, setFeedbackOpenId] = useState(null);
   const [feedbackText, setFeedbackText] = useState("");
@@ -156,7 +157,7 @@ export function JobResultsTable({
               <Fragment key={job.id}>
                 <TableRow
                   className={`cursor-pointer ${job.is_new === false ? "opacity-50" : ""}`}
-                  onClick={() => navigate(`/jobs/${job.id}`)}
+                  onClick={() => navigate(`/jobs/${job.id}`, { state: { backgroundLocation: location } })}
                 >
                   {selectable && (
                     <TableCell onClick={(e) => e.stopPropagation()}>

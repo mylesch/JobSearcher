@@ -9,8 +9,8 @@ import { KeywordEditor } from "@/components/searches/KeywordEditor";
 import { cn } from "cn";
 
 const TABS = [
-  { value: "manual", label: "Manual URL" },
   { value: "email_check", label: "Check Emails" },
+  { value: "manual", label: "Manual URL" },
   { value: "web_search", label: "Search the Web" },
 ];
 
@@ -269,7 +269,7 @@ function ManualUrlTab() {
 }
 
 export default function AddJobsPage() {
-  const [activeTab, setActiveTab] = useState("manual");
+  const [activeTab, setActiveTab] = useState("email_check");
   const [recommendationKeywords, setRecommendationKeywords] = useState({
     email: [],
     web_search: [],

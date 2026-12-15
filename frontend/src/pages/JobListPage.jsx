@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { getJson, patchJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
@@ -21,8 +21,9 @@ const PAGE_SIZE = 50;
 
 export default function JobListPage() {
   const navigate = useNavigate();
+  const location = useLocation();
 
-  const [statusFilter, setStatusFilter] = useState([]);
+  const [statusFilter, setStatusFilter] = useState(["new"]);
   const [roleClass, setRoleClass] = useState("all");
   const [minMatchScore, setMinMatchScore] = useState("");
   const [discoveredVia, setDiscoveredVia] = useState("all");
@@ -98,6 +99,18 @@ export default function JobListPage() {
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, roleClass, minMatchScore, discoveredVia, search, sortBy, sortDir]);
+
+  // Set by JobDetailDialog when a status change is saved in the job popup
+  // (see its handleStatusSaved) -- this page stays mounted the whole time
+  // the popup is open, so a plain re-navigate back here wouldn't otherwise
+  // trigger a re-fetch. Re-running with the current filters is what makes
+  // e.g. a just-rejected job disappear immediately if only "new" is checked.
+  useEffect(() => {
+    if (location.state?.jobsRefreshedAt) {
+      loadPage(0, { append: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state?.jobsRefreshedAt]);
 
   useEffect(() => {
     const el = sentinelRef.current;
