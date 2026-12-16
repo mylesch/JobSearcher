@@ -4,8 +4,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from agents.candidate_match_agent import run_candidate_match
-from agents.job_extraction_agent import run_job_extraction, run_manual_extraction
+from agents.job_extraction_agent import run_manual_extraction
 from agents.manual_job_agent import UnfetchableUrl, add_job_from_url
 from backend.app.routes.job_selection import JobSelection, resolve_job_ids
 from db.repository import (
@@ -232,46 +231,8 @@ def post_jobs_bulk_feedback(body: BulkFeedbackCreate) -> dict:
     return {"updated": updated}
 
 
-@router.post("/jobs/{job_id}/repull")
-def post_job_repull(job_id: str) -> dict:
-    """Single-job Re-pull: re-fetches and re-extracts this job's own URL,
-    then re-runs the Candidate Match Agent against the fresh content,
-    synchronously (no agent_runs row -- same pattern as Manual URL add).
-    Re-matching here (not just left to a separate on-demand "Re-match") is
-    what stops match_score/match_rationale going stale against content a
-    Re-pull just replaced -- a real case seen with a job whose first
-    extraction landed on a generic careers page: the low score it got then
-    silently survived a later, successful Re-pull. A failed re-match here
-    doesn't fail the Re-pull itself -- extraction succeeded either way, and
-    an on-demand Re-match can still be retried separately. For several
-    jobs at once, use POST /api/agent-runs/job_repull instead."""
-    try:
-        run_job_extraction(job_id)
-    except UnfetchableUrl as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    try:
-        run_candidate_match(job_id)
-    except Exception:
-        logger.warning("Candidate Match Agent failed after Re-pull for job %s", job_id, exc_info=True)
-
-    with get_connection() as conn:
-        job = get_job_detail(conn, job_id=job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return job
-
-
-@router.post("/jobs/{job_id}/rematch")
-def post_job_rematch(job_id: str) -> dict:
-    """Single-job Re-match: re-runs the Candidate Match Agent on this job's
-    already-extracted content, synchronously, no re-fetch. For several jobs
-    at once, use POST /api/agent-runs/job_rematch instead."""
-    try:
-        run_candidate_match(job_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    with get_connection() as conn:
-        job = get_job_detail(conn, job_id=job_id)
-    return job
+# Single-job Re-pull/Re-match used to live here as their own synchronous
+# endpoints. They're gone -- Job Detail now starts a one-job
+# POST /api/agent-runs/job_repull (or job_rematch) run instead, same as the
+# bulk action bars, so it can show real progress (see agent_runs.py) instead
+# of a plain spinner for however long the tiered fetch chain takes.

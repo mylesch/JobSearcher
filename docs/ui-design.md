@@ -149,12 +149,17 @@ its `job_sightings` history (channel + `seen_at`), and existing
     `job_feedback` is modelled (no `updated_at`).
 - **Re-pull** — re-runs the Job Extraction Agent on just this job, then
   the Candidate Match Agent against the fresh content (same reasoning as
-  bulk Re-pull above). Synchronous (like Manual URL add): the refreshed
-  fields, including the new `match_score`/`match_rationale`, come back in
-  the response, no `agent_runs` row, no polling.
+  bulk Re-pull above). Starts a one-job `POST /api/agent-runs/job_repull`
+  run (`job_ids: [this job's id]`) and polls it, same mechanism as the bulk
+  action bars and Add Jobs' Check Emails/Search the Web tabs -- shown as a
+  progress string next to the button while running, since the tiered fetch
+  chain (ATS → Tavily → LinkedIn-direct → manual) can take a while. Shares
+  the same per-`run_type` concurrent-run guard as the bulk bars, so it
+  409s if a `job_repull` run is already in progress elsewhere.
 - **Re-match** — re-runs the Candidate Match Agent on just this job, also
-  synchronous, with no re-fetch -- for re-scoring existing content (e.g.
-  after a candidate profile change) without touching extraction.
+  via a one-job `agent_runs` run (`job_rematch`) polled the same way, with
+  no re-fetch -- for re-scoring existing content (e.g. after a candidate
+  profile change) without touching extraction.
 - **Needs manual fetch banner** — shown only when `extraction_state =
   'needs_manual_fetch'`: `extraction_note` plus a paste-HTML box and
   Submit button (`POST /api/jobs/{id}/manual-fetch`), the generic

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getJson, patchJson, postJson } from "../../api";
 import { availabilityBadge, matchScoreClass, skillMatchClass, statusDotClass, SKILL_MATCH_LABELS } from "@/lib/jobVisuals";
 import { Button } from "@/components/ui/button";
@@ -135,8 +135,16 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
   const [feedbackRating, setFeedbackRating] = useState("");
   const [savingFeedback, setSavingFeedback] = useState(false);
 
-  const [repulling, setRepulling] = useState(false);
-  const [rematching, setRematching] = useState(false);
+  // Re-pull/Re-match now go through the same background agent_runs run_type
+  // as the bulk bars (job_repull/job_rematch, just with a single-element
+  // job_ids), polled the same way as Add Jobs' KeywordSearchTab -- this job's
+  // own tiered fetch chain (see job_extraction_agent.py) can be slow enough
+  // (several outbound calls) to want a progress string instead of the old
+  // synchronous "Re-pulling..." with nothing in between.
+  const [repullRun, setRepullRun] = useState({ status: "idle" });
+  const [rematchRun, setRematchRun] = useState({ status: "idle" });
+  const repullPollRef = useRef(null);
+  const rematchPollRef = useRef(null);
   const [fullTextOpen, setFullTextOpen] = useState(false);
 
   const [manualHtml, setManualHtml] = useState("");
@@ -154,8 +162,22 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
 
   useEffect(() => {
     loadJob();
+    clearInterval(repullPollRef.current);
+    clearInterval(rematchPollRef.current);
+    repullPollRef.current = null;
+    rematchPollRef.current = null;
+    setRepullRun({ status: "idle" });
+    setRematchRun({ status: "idle" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
+
+  useEffect(
+    () => () => {
+      clearInterval(repullPollRef.current);
+      clearInterval(rematchPollRef.current);
+    },
+    []
+  );
 
   // Status, rating, and feedback text are all committed together by the one
   // Save button (see handleSave) -- selecting a new status here only updates
@@ -203,29 +225,38 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
     }
   }
 
+  function pollRun(runType, setRun, pollRef) {
+    pollRef.current = setInterval(() => {
+      getJson(`/api/agent-runs/${runType}`).then((run) => {
+        setRun(run);
+        if (run.status !== "running") {
+          clearInterval(pollRef.current);
+          pollRef.current = null;
+          loadJob();
+        }
+      });
+    }, 2000);
+  }
+
   async function handleRepull() {
-    setRepulling(true);
     setError(null);
     try {
-      await postJson(`/api/jobs/${jobId}/repull`, {});
-      await loadJob();
+      const started = await postJson("/api/agent-runs/job_repull", { job_ids: [jobId] });
+      setRepullRun(started);
+      pollRun("job_repull", setRepullRun, repullPollRef);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setRepulling(false);
     }
   }
 
   async function handleRematch() {
-    setRematching(true);
     setError(null);
     try {
-      await postJson(`/api/jobs/${jobId}/rematch`, {});
-      await loadJob();
+      const started = await postJson("/api/agent-runs/job_rematch", { job_ids: [jobId] });
+      setRematchRun(started);
+      pollRun("job_rematch", setRematchRun, rematchPollRef);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setRematching(false);
     }
   }
 
@@ -298,12 +329,40 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
       <ActionBar {...actionBarProps} />
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="outline" disabled={repulling} onClick={handleRepull}>
-          {repulling ? "Re-pulling..." : "Re-pull"}
+        <Button size="sm" variant="outline" disabled={repullRun.status === "running"} onClick={handleRepull}>
+          {repullRun.status === "running" ? "Re-pulling..." : "Re-pull"}
         </Button>
-        <Button size="sm" variant="outline" disabled={rematching} onClick={handleRematch}>
-          {rematching ? "Re-matching..." : "Re-match"}
+        {repullRun.status === "running" && (
+          <span className="text-sm text-muted-foreground">{repullRun.progress ?? "Working..."}</span>
+        )}
+        {repullRun.status === "done" && (
+          <span className="text-sm text-muted-foreground">
+            {repullRun.result_summary?.refreshed ?? 0} refreshed, {repullRun.result_summary?.failed ?? 0} failed
+          </span>
+        )}
+        {repullRun.status === "failed" && (
+          <span className="text-sm text-destructive">
+            Re-pull failed: {repullRun.result_summary?.error ?? "unknown error"}
+          </span>
+        )}
+
+        <Button size="sm" variant="outline" disabled={rematchRun.status === "running"} onClick={handleRematch}>
+          {rematchRun.status === "running" ? "Re-matching..." : "Re-match"}
         </Button>
+        {rematchRun.status === "running" && (
+          <span className="text-sm text-muted-foreground">{rematchRun.progress ?? "Working..."}</span>
+        )}
+        {rematchRun.status === "done" && (
+          <span className="text-sm text-muted-foreground">
+            {rematchRun.result_summary?.matched ?? 0} matched, {rematchRun.result_summary?.failed ?? 0} failed
+          </span>
+        )}
+        {rematchRun.status === "failed" && (
+          <span className="text-sm text-destructive">
+            Re-match failed: {rematchRun.result_summary?.error ?? "unknown error"}
+          </span>
+        )}
+
         {job.extracted_at && (
           <span className="text-xs text-muted-foreground">
             Last pulled {new Date(job.extracted_at).toLocaleString()}
