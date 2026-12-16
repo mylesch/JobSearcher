@@ -71,9 +71,20 @@ non-null `job_feedback.rating`), `status`, an availability badge when
 - **Checkbox per row, plus a "select all" in the header.** "Select all"
   selects every job matching the *current filters*, not just the rows
   scrolled into view so far -- the bulk actions below act on that full
-  resolved set. Selecting at least one row reveals a **bulk action bar**:
-  - **Change status** — same five statuses as the per-row control, applied
+  resolved set. Selecting at least one row reveals a **bulk action bar**,
+  fixed to the bottom of the viewport (`BulkActionBar`) so it stays
+  reachable while scrolling a long list, same reasoning as Job Detail's
+  own action bar staying reachable without scrolling back up:
+  - **Set status** — same five statuses as the per-row control, applied
     to every selected job; no reason required even for Rejected.
+  - **Rating + feedback + Save** — same fields as Job Detail's action bar
+    (1-5 rating, free-text note), applied as one new `job_feedback` row
+    per selected job (`POST /api/jobs/bulk-feedback`); any of the selected
+    jobs still `new` is bumped to `reviewed`, same reasoning as the
+    single-job Save. A separate action from "Set status" above -- unlike
+    Job Detail's single Save, there's no one shared "current status"
+    across a mixed selection to compare a bulk status choice against, so
+    applying a status here is always its own explicit action.
   - **Re-pull** — re-runs the Job Extraction Agent on every selected job
     (re-fetches the page, refreshes `full_text`/`overview`/
     `responsibilities`/`job_skills`/`availability_status`), then re-runs
@@ -311,10 +322,11 @@ LinkedIn ones.
 scoped to jobs with `extraction_state = 'needs_manual_fetch'`.
 
 **Actions / inputs:**
-- Same checkbox-per-row/select-all-matching selection as Job List, but
-  with only one bulk action -- **Re-pull**, since retrying the tiered
-  fetch chain is free and self-clears the flag on any job it succeeds
-  on. No bulk status/feedback actions here; those stay on Job List.
+- Same checkbox-per-row/select-all-matching selection as Job List, and
+  the same fixed-to-bottom `BulkActionBar` shell, but with only one bulk
+  action -- **Re-pull**, since retrying the tiered fetch chain is free
+  and self-clears the flag on any job it succeeds on. No bulk
+  status/feedback actions here; those stay on Job List.
 - Click a row -> Job Detail, where the actual resolution happens (below).
 - Reachable from the top nav (`PageShell`), not from Job List, since it's
   a queue to work through rather than part of the main review flow.

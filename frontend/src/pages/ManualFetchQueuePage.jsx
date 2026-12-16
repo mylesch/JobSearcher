@@ -3,6 +3,7 @@ import { getJson, postJson } from "../api";
 import { PageShell } from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
 import { JobResultsTable } from "@/components/jobs/JobResultsTable";
+import { BulkActionBar } from "@/components/jobs/BulkActionBar";
 
 const PAGE_SIZE = 50;
 
@@ -143,44 +144,6 @@ export default function ManualFetchQueuePage() {
 
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
 
-      {(selectionCount > 0 || bulkRun?.status === "running") && (
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3">
-          <span className="text-sm font-medium">
-            {selectAllMatching
-              ? `All ${total ?? 0} job${total === 1 ? "" : "s"} selected`
-              : `${selectionCount} selected`}
-          </span>
-
-          {!selectAllMatching && selectedIds.size === jobs.length && jobs.length < (total ?? 0) && (
-            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setSelectAllMatching(true)}>
-              Select all {total}
-            </Button>
-          )}
-
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={bulkRun?.status === "running"}
-            onClick={startBulkRepull}
-          >
-            Re-pull
-          </Button>
-
-          {bulkRun?.status === "running" && (
-            <span className="text-sm text-muted-foreground">{bulkRun.progress ?? "Working..."}</span>
-          )}
-          {bulkRun?.status === "done" && (
-            <span className="text-sm text-muted-foreground">
-              {bulkRun.result_summary?.refreshed ?? 0} refreshed, {bulkRun.result_summary?.failed ?? 0} failed
-            </span>
-          )}
-
-          <Button size="sm" variant="ghost" onClick={clearSelection}>
-            Clear
-          </Button>
-        </div>
-      )}
-
       <JobResultsTable
         jobs={jobs}
         onJobUpdate={updateLocalJob}
@@ -194,6 +157,37 @@ export default function ManualFetchQueuePage() {
 
       <div ref={sentinelRef} className="h-1" />
       {loading && jobs.length > 0 && <p className="py-4 text-sm text-muted-foreground">Loading...</p>}
+
+      {/* Extra room at the bottom so the fixed bar below never covers the
+          last rows of a short list. */}
+      {(selectionCount > 0 || bulkRun?.status === "running") && <div className="h-20" />}
+
+      {(selectionCount > 0 || bulkRun?.status === "running") && (
+        <BulkActionBar
+          selectionCount={selectionCount}
+          selectAllMatching={selectAllMatching}
+          total={total}
+          onSelectAllMatching={
+            !selectAllMatching && selectedIds.size === jobs.length && jobs.length < (total ?? 0)
+              ? () => setSelectAllMatching(true)
+              : null
+          }
+          onClear={clearSelection}
+        >
+          <Button size="sm" variant="outline" disabled={bulkRun?.status === "running"} onClick={startBulkRepull}>
+            Re-pull
+          </Button>
+
+          {bulkRun?.status === "running" && (
+            <span className="text-sm text-muted-foreground">{bulkRun.progress ?? "Working..."}</span>
+          )}
+          {bulkRun?.status === "done" && (
+            <span className="text-sm text-muted-foreground">
+              {bulkRun.result_summary?.refreshed ?? 0} refreshed, {bulkRun.result_summary?.failed ?? 0} failed
+            </span>
+          )}
+        </BulkActionBar>
+      )}
     </PageShell>
   );
 }

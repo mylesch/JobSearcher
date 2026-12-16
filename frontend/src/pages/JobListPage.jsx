@@ -12,7 +12,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { JobResultsTable } from "@/components/jobs/JobResultsTable";
+import { BulkActionBar } from "@/components/jobs/BulkActionBar";
 
 const STATUSES = ["new", "reviewed", "applied", "rejected", "archived"];
 const ROLE_CLASSES = ["internal", "vendor", "consultant"];
@@ -47,6 +49,9 @@ export default function JobListPage() {
   const [bulkStatus, setBulkStatus] = useState("new");
   const [bulkRun, setBulkRun] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkFeedbackText, setBulkFeedbackText] = useState("");
+  const [bulkFeedbackRating, setBulkFeedbackRating] = useState("");
+  const [bulkFeedbackSaving, setBulkFeedbackSaving] = useState(false);
   const bulkPollRef = useRef(null);
 
   const sentinelRef = useRef(null);
@@ -188,6 +193,31 @@ export default function JobListPage() {
     }
   }
 
+  // Rating/feedback is a separate bulk action from status (see BulkActionBar)
+  // rather than folded into one combined Save, since there's no single
+  // "current status" across a mixed selection to compare against the way
+  // a single job's Save does (see JobDetailContent) -- applying a status
+  // here is always an explicit, separate choice.
+  async function handleBulkFeedback() {
+    setBulkFeedbackSaving(true);
+    setError(null);
+    try {
+      await postJson("/api/jobs/bulk-feedback", {
+        ...selectionBody(),
+        feedback: bulkFeedbackText,
+        rating: bulkFeedbackRating ? Number(bulkFeedbackRating) : null,
+      });
+      setBulkFeedbackText("");
+      setBulkFeedbackRating("");
+      clearSelection();
+      loadPage(0, { append: false });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkFeedbackSaving(false);
+    }
+  }
+
   function pollBulkRun(runType) {
     bulkPollRef.current = setInterval(() => {
       getJson(`/api/agent-runs/${runType}`).then((run) => {
@@ -286,20 +316,39 @@ export default function JobListPage() {
         />
       </div>
 
+      <JobResultsTable
+        jobs={jobs}
+        onJobUpdate={updateLocalJob}
+        emptyMessage={loading ? "Loading..." : "No jobs match these filters."}
+        selectable
+        selectedIds={selectAllMatching ? new Set(jobs.map((j) => j.id)) : selectedIds}
+        onToggleRow={toggleRow}
+        headerChecked={selectAllMatching || (jobs.length > 0 && selectedIds.size === jobs.length)}
+        onToggleHeader={toggleHeader}
+        sortBy={sortBy}
+        sortDir={sortDir}
+        onSort={handleSort}
+      />
+
+      <div ref={sentinelRef} className="h-1" />
+      {loading && jobs.length > 0 && <p className="py-4 text-sm text-muted-foreground">Loading...</p>}
+
+      {/* Extra room at the bottom so the fixed bar below never covers the
+          last rows of a short list. */}
+      {(selectionCount > 0 || bulkRun?.status === "running") && <div className="h-28" />}
+
       {(selectionCount > 0 || bulkRun?.status === "running") && (
-        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3">
-          <span className="text-sm font-medium">
-            {selectAllMatching
-              ? `All ${total ?? 0} matching job${total === 1 ? "" : "s"} selected`
-              : `${selectionCount} selected`}
-          </span>
-
-          {!selectAllMatching && selectedIds.size === jobs.length && jobs.length < (total ?? 0) && (
-            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setSelectAllMatching(true)}>
-              Select all {total} matching filters
-            </Button>
-          )}
-
+        <BulkActionBar
+          selectionCount={selectionCount}
+          selectAllMatching={selectAllMatching}
+          total={total}
+          onSelectAllMatching={
+            !selectAllMatching && selectedIds.size === jobs.length && jobs.length < (total ?? 0)
+              ? () => setSelectAllMatching(true)
+              : null
+          }
+          onClear={clearSelection}
+        >
           <div className="flex items-center gap-2">
             <Select value={bulkStatus} onValueChange={setBulkStatus}>
               <SelectTrigger size="sm">
@@ -317,6 +366,32 @@ export default function JobListPage() {
               Set status
             </Button>
           </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium">Rating</span>
+            <RadioGroup value={bulkFeedbackRating} onValueChange={setBulkFeedbackRating}>
+              {["1", "2", "3", "4", "5"].map((n) => (
+                <label key={n} className="flex items-center gap-1 text-sm">
+                  <RadioGroupItem value={n} />
+                  {n}
+                </label>
+              ))}
+            </RadioGroup>
+          </div>
+
+          <Input
+            placeholder="Feedback (optional)"
+            value={bulkFeedbackText}
+            onChange={(e) => setBulkFeedbackText(e.target.value)}
+            className="min-w-40 flex-1"
+          />
+          <Button
+            size="sm"
+            disabled={bulkFeedbackSaving || (!bulkFeedbackText && !bulkFeedbackRating)}
+            onClick={handleBulkFeedback}
+          >
+            {bulkFeedbackSaving ? "Saving..." : "Save"}
+          </Button>
 
           <Button
             size="sm"
@@ -345,29 +420,8 @@ export default function JobListPage() {
                 : `${bulkRun.result_summary?.matched ?? 0} matched, ${bulkRun.result_summary?.failed ?? 0} failed`}
             </span>
           )}
-
-          <Button size="sm" variant="ghost" onClick={clearSelection}>
-            Clear
-          </Button>
-        </div>
+        </BulkActionBar>
       )}
-
-      <JobResultsTable
-        jobs={jobs}
-        onJobUpdate={updateLocalJob}
-        emptyMessage={loading ? "Loading..." : "No jobs match these filters."}
-        selectable
-        selectedIds={selectAllMatching ? new Set(jobs.map((j) => j.id)) : selectedIds}
-        onToggleRow={toggleRow}
-        headerChecked={selectAllMatching || (jobs.length > 0 && selectedIds.size === jobs.length)}
-        onToggleHeader={toggleHeader}
-        sortBy={sortBy}
-        sortDir={sortDir}
-        onSort={handleSort}
-      />
-
-      <div ref={sentinelRef} className="h-1" />
-      {loading && jobs.length > 0 && <p className="py-4 text-sm text-muted-foreground">Loading...</p>}
     </PageShell>
   );
 }

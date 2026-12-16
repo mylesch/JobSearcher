@@ -973,6 +973,35 @@ def insert_job_feedback(
         }
 
 
+def bulk_insert_job_feedback(
+    conn: psycopg.Connection,
+    *,
+    job_ids: list[str],
+    user_id: str,
+    feedback: str,
+    rating: int | None = None,
+) -> int:
+    """Bulk counterpart to insert_job_feedback -- one job_feedback row per
+    selected job, same free-text note + optional 1-5 rating attached to
+    each. Returns the number of jobs it was recorded against."""
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO job_feedback (job_id, user_id, feedback, rating) VALUES (%s, %s, %s, %s)",
+            [(job_id, user_id, feedback, rating) for job_id in job_ids],
+        )
+    return len(job_ids)
+
+
+def bulk_bump_new_to_reviewed(conn: psycopg.Connection, *, job_ids: list[str]) -> int:
+    """Leaving feedback via the bulk action bar is itself the act of
+    reviewing those jobs -- bump any of the selected jobs still 'new' to
+    'reviewed', same reasoning as the single-job Save in Job Detail (see
+    JobDetailContent's handleSave). Jobs already past 'new' are untouched."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE jobs SET status = 'reviewed' WHERE id = ANY(%s) AND status = 'new'", (job_ids,))
+        return cur.rowcount
+
+
 def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
     with conn.cursor() as cur:
         cur.execute(

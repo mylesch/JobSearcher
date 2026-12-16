@@ -9,6 +9,8 @@ from agents.job_extraction_agent import run_job_extraction, run_manual_extractio
 from agents.manual_job_agent import UnfetchableUrl, add_job_from_url
 from backend.app.routes.job_selection import JobSelection, resolve_job_ids
 from db.repository import (
+    bulk_bump_new_to_reviewed,
+    bulk_insert_job_feedback,
     bulk_update_job_status,
     get_connection,
     get_current_user,
@@ -31,6 +33,11 @@ class StatusUpdate(BaseModel):
 
 class BulkStatusUpdate(JobSelection):
     status: str
+
+
+class BulkFeedbackCreate(JobSelection):
+    feedback: str = ""
+    rating: int | None = None
 
 
 class FeedbackCreate(BaseModel):
@@ -198,6 +205,29 @@ def patch_jobs_bulk_status(body: BulkStatusUpdate) -> dict:
         except psycopg.errors.InvalidTextRepresentation as exc:
             conn.rollback()
             raise HTTPException(status_code=400, detail="Invalid status value") from exc
+        conn.commit()
+    return {"updated": updated}
+
+
+@router.post("/jobs/bulk-feedback")
+def post_jobs_bulk_feedback(body: BulkFeedbackCreate) -> dict:
+    """Bulk counterpart to POST /jobs/{id}/feedback -- the rating/feedback
+    half of the bulk action bar's Save (see BulkActionBar), mirroring the
+    single-job Save in Job Detail: one feedback row per selected job, then
+    bump any of them still 'new' to 'reviewed'."""
+    if not body.feedback and body.rating is None:
+        raise HTTPException(status_code=400, detail="Provide feedback text or a rating")
+    with get_connection() as conn:
+        job_ids = resolve_job_ids(conn, body)
+        if not job_ids:
+            return {"updated": 0}
+        user = get_current_user(conn)
+        if user is None:
+            raise HTTPException(status_code=404, detail="No user found; run db/init/02_seed.sql")
+        updated = bulk_insert_job_feedback(
+            conn, job_ids=job_ids, user_id=user["id"], feedback=body.feedback, rating=body.rating
+        )
+        bulk_bump_new_to_reviewed(conn, job_ids=job_ids)
         conn.commit()
     return {"updated": updated}
 
