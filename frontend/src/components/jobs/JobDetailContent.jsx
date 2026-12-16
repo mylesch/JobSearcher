@@ -338,27 +338,6 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
 
       <Card>
         <CardHeader>
-          <CardTitle>Match</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4 text-sm">
-          <p>
-            Score: <span className={matchScoreClass(job.match_score)}>{job.match_score ?? "Not yet analyzed"}</span>
-          </p>
-          <p>Role class: {job.role_class ?? "-"}</p>
-          {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
-          {job.analyzed_at && (
-            <p className="text-xs text-muted-foreground">
-              Last matched {new Date(job.analyzed_at).toLocaleString()}
-            </p>
-          )}
-
-          <SkillsTable title="Required skills" skills={requiredSkills} />
-          <SkillsTable title="Nice to have" skills={niceToHaveSkills} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>Overview</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
@@ -387,6 +366,27 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
               )}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Match</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <p>
+            Score: <span className={matchScoreClass(job.match_score)}>{job.match_score ?? "Not yet analyzed"}</span>
+          </p>
+          <p>Role class: {job.role_class ?? "-"}</p>
+          {job.match_rationale && <p>Rationale: {job.match_rationale}</p>}
+          {job.analyzed_at && (
+            <p className="text-xs text-muted-foreground">
+              Last matched {new Date(job.analyzed_at).toLocaleString()}
+            </p>
+          )}
+
+          <SkillsTable title="Required skills" skills={requiredSkills} />
+          <SkillsTable title="Nice to have" skills={niceToHaveSkills} />
         </CardContent>
       </Card>
 
