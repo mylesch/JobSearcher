@@ -155,6 +155,7 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
       .then((data) => {
         setJob(data);
         setPendingStatus(data.status);
+        setFeedbackRating(data.current_rating != null ? String(data.current_rating) : "");
         setError(null);
       })
       .catch((err) => setError(err.message));
@@ -328,6 +329,29 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
 
       <ActionBar {...actionBarProps} />
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Feedback history</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {job.feedback.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No feedback yet.</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {job.feedback.map((f) => (
+                <li key={f.id}>
+                  <span className="text-muted-foreground">
+                    {new Date(f.created_at).toLocaleString()}
+                    {f.rating != null ? ` (rating: ${f.rating}/5)` : ""}
+                  </span>{" "}
+                  &mdash; {f.feedback}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
       <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" variant="outline" disabled={repullRun.status === "running"} onClick={handleRepull}>
           {repullRun.status === "running" ? "Re-pulling..." : "Re-pull"}
@@ -494,29 +518,6 @@ export function JobDetailContent({ jobId, onStatusSaved }) {
                 {job.extraction_source_url}
               </a>
             </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Feedback history</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {job.feedback.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No feedback yet.</p>
-          ) : (
-            <ul className="space-y-2 text-sm">
-              {job.feedback.map((f) => (
-                <li key={f.id}>
-                  <span className="text-muted-foreground">
-                    {new Date(f.created_at).toLocaleString()}
-                    {f.rating != null ? ` (rating: ${f.rating}/5)` : ""}
-                  </span>{" "}
-                  &mdash; {f.feedback}
-                </li>
-              ))}
-            </ul>
           )}
         </CardContent>
       </Card>

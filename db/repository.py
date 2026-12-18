@@ -1005,13 +1005,13 @@ def bulk_bump_new_to_reviewed(conn: psycopg.Connection, *, job_ids: list[str]) -
 def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT id, title, company, location, url, overview, salary, responsibilities,
                    requirements, full_text, role_class, availability_status,
                    availability_note, match_score, match_rationale, status,
                    discovered_via, first_seen_at, last_seen_at, extracted_at, analyzed_at,
                    extraction_state, extraction_source, extraction_note, extraction_failed_at,
-                   extraction_source_url
+                   extraction_source_url, {_CURRENT_RATING_SELECT}
             FROM jobs
             WHERE id = %s
             """,
@@ -1047,6 +1047,7 @@ def get_job_detail(conn: psycopg.Connection, *, job_id: str) -> dict | None:
             "extraction_note": row[23],
             "extraction_failed_at": row[24].isoformat() if row[24] else None,
             "extraction_source_url": row[25],
+            "current_rating": row[26],
         }
 
         cur.execute(
